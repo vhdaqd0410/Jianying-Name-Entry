@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# 海外人名条工作台 · v3.1.1 · onefile 单文件打包配置
+# 海外人名条工作台 · v3.2.0 · onefile 单文件打包配置
 #
 # 打包时必须处理的一个坑(不处理会表现为「能启动剪映, 但检测一直未连接 / 批量替换失效」):
 #   uiautomation 的 COM 调用链依赖 comtypes 的子模块(尤其 comtypes.stream),
@@ -69,7 +69,7 @@ a = Analysis(
     ['gui_batch.pyw'],
     pathex=['.'],
     binaries=_uia_binaries,
-    datas=[('icon.ico', '.')],
+    datas=[('sounds/*.wav', 'sounds'), ('icon.ico', '.')],
     hiddenimports=_comtypes_mods + [
         'uiautomation', 'uiautomation.uiautomation', 'uiautomation.version',
         'src.pyJianYingDraft.jianying_controller', 'src.pyJianYingDraft.exceptions',

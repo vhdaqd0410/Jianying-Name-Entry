@@ -1,4 +1,4 @@
-"""Output plans are immutable and belong to one run. Matching is advisory only."""
+"""Output plans are immutable and belong to one run. A run always uses the chosen project, without rematching."""
 from dataclasses import dataclass
 import os
 import re
@@ -8,6 +8,29 @@ import time
 # 字幕是自由文本。只在生成文件时转义 Windows 禁用字符，不改写剪映内容。
 _FORBIDDEN = '\\/:*?"<>|'
 _TRANSLATE = str.maketrans(_FORBIDDEN, '＼／：＊？＂＜＞｜')
+
+
+def title_key(text):
+    return re.sub(r'[^0-9a-z\u4e00-\u9fff]+', '', text.casefold())
+
+
+def title_matches(folders, title):
+    """完整剧名优先于片段。保留数字、句点后的单词，避免同系列项目错投。"""
+    key = title_key(title)
+    if not key:
+        return []
+    exact, partial = [], []
+    for folder in folders:
+        normalized = title_key(folder)
+        if key not in normalized:
+            continue
+        inner = re.search(r'《([^》]+)》', folder)
+        bare = re.sub(r'^(?:\d+[_\-\s]+)+', '', folder)
+        if key in (normalized, title_key(inner.group(1) if inner else bare)):
+            exact.append(folder)
+        else:
+            partial.append(folder)
+    return exact or partial
 
 
 def media_stem(text):

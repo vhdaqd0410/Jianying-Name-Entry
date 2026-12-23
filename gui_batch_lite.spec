@@ -64,7 +64,7 @@ a = Analysis(
     pathex=['.'],
     binaries=_uia_binaries,
     # lite.txt 打进 _MEIPASS，程序启动即可判定为精简版
-    datas=[('icon.ico', '.'), ('lite.txt', '.')],
+    datas=[('sounds/*.wav', 'sounds'), ('icon.ico', '.'), ('lite.txt', '.')],
     hiddenimports=_comtypes_mods + [
         'uiautomation', 'uiautomation.uiautomation', 'uiautomation.version',
         'src.pyJianYingDraft.jianying_controller', 'src.pyJianYingDraft.exceptions',

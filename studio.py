@@ -8,7 +8,7 @@ from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageDraw, ImageTk
 import dual_text
 from ui_fonts import face, init_fonts, latin
-from output_plan import plan_for, media_stem
+from output_plan import plan_for, media_stem, title_key, title_matches
 import time
 import re
 
@@ -89,6 +89,10 @@ def icon(widget, kind, color, size=18):
             stroke(8,y,16 if y<16 else 13,y)
     elif kind == 'play':
         d.polygon(coords(6,3,21,12,6,21),fill=color)
+    elif kind == 'sound':
+        stroke(3,9,7,9,12,5,12,19,7,15,3,15,3,9)
+        d.arc(coords(9,7,18,17),-52,52,fill=color,width=7)
+        d.arc(coords(7,3,22,21),-52,52,fill=color,width=7)
     elif kind == 'video':
         box(2,5,16,19)
         stroke(16,10,22,6,22,18,16,14)
@@ -294,6 +298,13 @@ class Studio:
         self._log_serial = self._revision = 0
         self._source = self._active_project = self._candidate = self._reason = ''
         self._approved_text = ''
+        self._notice=None
+        self._notice_timer=None
+        self._failure_notified=False
+        self._cancel_requested=False
+        self._sound_events={'match':'匹配成功','start':'任务开始','fail':'任务失败','ok':'任务完成'}
+        self.cue_vars={key:tk.BooleanVar(self.root,value=True) for key in self._sound_events}
+        self._pending_archive = False
         self._indices = set()
         self._scenes = set()
         self._episodes={}
@@ -307,12 +318,13 @@ class Studio:
         self._snapshot = ''
         self._current_plan = None
         self._auto_title = None
+        self._last_title = ''
         for attr, value in dict(jy_path='',outdir=self.default_output,export_dir='',final_root='',
              final_title='',final_subdir='人名条',conflict='询问',project='',draft='',ffmpeg=self.ffmpeg_default,
              mode='单文本',link_status='检测中',res='不修改',fps='不修改',progress_text='就绪',
              prog='',time='').items():
             setattr(self,attr+'_var',tk.StringVar(self.root,value=value))
-        for attr,value in dict(auto_run=False,final_move=True,transparent=False,open_dir=True,resume=False).items():
+        for attr,value in dict(auto_run=False,final_move=True,transparent=False,open_dir=True,resume=False,sound=True).items():
             setattr(self,attr+'_var',tk.BooleanVar(self.root,value=value))
         self.draft_history = self._load_history()
         self.final_title_entry = None
@@ -323,7 +335,7 @@ class Studio:
         inner = row(head,18,10)
         glyph(inner,'logo',size=32).pack(side='left')
         label(inner,'人名条工作台',size=18,bold=True).pack(side='left',padx=(11,9))
-        label(inner,'  LITE  ' if self.lite else '  3.1.1  ',MUTED,11,True,bg=SOFT,font=latin(12,True)).pack(side='left',ipady=2)
+        label(inner,'  LITE  ' if self.lite else '  3.2.0  ',MUTED,11,True,bg=SOFT,font=latin(12,True)).pack(side='left',ipady=2)
         for text, symbol, command in [('设置','tune',self.options),('全部日志','log',self.logs),
                                        ('剪映连接','video',lambda:self.options(0))]:
             b=button(inner,text,command,symbol=symbol)
@@ -840,7 +852,8 @@ class Studio:
             nav_title,symbol,description={
                 '剪映':('剪映连接','video','选择剪映程序，或打开最近使用的草稿。'),
                 '输出':('本地输出','folder','设置成片目录与透明通道转换工具。'),
-                '项目归档':('项目归档','layers','从项目根目录匹配剧名。每批单独决定是否归档。'),
+                '项目归档':('项目归档','layers','导入 CSV 后自动匹配剧名。'),
+                '提示音':('提示音','sound','只在工作台播放，不会写入成片。'),
                 '模板与备份':('预设与备份','paste','保存常用输出方案，或把配置迁移到其他电脑。')
             }[title]
             item=button(rail,nav_title,lambda idx=index:self._switch_page(idx),'plain',symbol)
@@ -900,7 +913,7 @@ class Studio:
             ttk.Combobox(bar,values=('询问','覆盖','自动改名','跳过'),width=12,state='readonly',
                          textvariable=self.conflict_var).pack(side='left',padx=14)
             check(archive,'归档后移走输出目录中的成片（关闭则保留一份）',self.final_move_var).pack(anchor='w')
-            label(archive,'点击匹配到的项目即可启用归档。变更勾选后自动切回仅输出。',MUTED,12).pack(anchor='w',pady=12)
+            label(archive,'CSV 匹配成功后自动归档。手动输入或粘贴名单默认仅输出。',MUTED,12).pack(anchor='w',pady=12)
         templates=page('模板与备份')
         label(templates,'输出预设',bold=True).pack(anchor='w',pady=(10,0))
         self.tpl_combo=ttk.Combobox(templates,state='readonly')
@@ -911,6 +924,19 @@ class Studio:
         label(templates,'本机配置',bold=True).pack(anchor='w',pady=(9,0))
         actions(templates,[('备份配置',self.backup_config),('恢复配置',self.restore_config)])
         label(templates,'应用模板或恢复配置后，本次任务会回到仅输出。',MUTED,12).pack(anchor='w',pady=8)
+        sounds=page('提示音')
+        check(sounds,'启用工作台提示音',self.sound_var).pack(anchor='w',pady=(6,12))
+        descriptions={'match':'确认项目归档位置后轻响一次','start':'开始生成时响两声',
+                      'fail':'同一批次只在首次失败时提醒','ok':'整批任务顺利完成后提醒'}
+        for key,title in self._sound_events.items():
+            if self.lite and key=='match':continue
+            line(sounds)
+            item=row(sounds,2,(12,13))
+            button(item,'试听',lambda k=key:self._play_beep(k,preview=True),'soft','play',12).pack(side='right')
+            check(item,title,self.cue_vars[key]).pack(side='left')
+            label(item,descriptions[key],MUTED,12).pack(side='left',padx=12)
+        line(sounds)
+        label(sounds,'关闭提示音后仍可试听。手动停止任务时不播放结束音。',MUTED,12).pack(anchor='w',pady=14)
         tail=row(top,20,(0,14))
         label(tail,'关闭窗口后自动保存设置',MUTED,12).pack(side='left')
         button(tail,'完成',self._close_options,'main',pad=23).pack(side='right')
@@ -1058,10 +1084,11 @@ class Studio:
 
     def _queue_state(self):
         return (self._text(),self._selected.copy(),self._scenes.copy(),self._episodes.copy(),
-                self._source,self._candidate,self._reason,getattr(self,'_last_title',''),self.name_box.yview()[0])
+                self._source,self._candidate,self._reason,getattr(self,'_last_title',''),self.name_box.yview()[0],
+                self._active_project,self._pending_archive)
 
     def _restore_rows(self,state,keep):
-        _,selected,scenes,episodes,source,candidate,reason,title,y=state
+        _,selected,scenes,episodes,source,candidate,reason,title,y,active,pending=state
         if not self._indices:return
         self._selected={j for j,i in enumerate(keep,1) if i in selected and j in self._indices}
         self._scenes={j for j,i in enumerate(keep,1) if i in scenes and j in self._indices}
@@ -1069,7 +1096,13 @@ class Studio:
         self._source=source
         self._last_title=title
         self.final_title_var.set(title)
-        if candidate and reason!='手动选择':
+        if self._csv_source():
+            self._candidate,self._reason=candidate,reason
+            self._active_project=active
+            self._approved_text=self._text() if active else ''
+            self._pending_archive=pending
+            if pending:self._run_match_preview_async()
+        elif candidate and reason!='手动选择':
             self._candidate,self._reason=candidate,reason
         elif source and not candidate:self._run_match_preview_async()
         self._refresh_editor()
@@ -1092,6 +1125,12 @@ class Studio:
     def undo_delete(self):
         if self._running or not self._undo_queue:return
         state=self._undo_queue
+        # 撤销只恢复名单，保留删除之后用户选定的去向。
+        if self._indices:
+            current=self._queue_state()
+            state=state[:5]+current[5:8]+state[8:9]+current[9:]
+        else:
+            state=state[:5]+('','',state[7],state[8],'',False)
         self._replace_text(state[0])
         self._restore_rows(state,range(1,state[0].count('\n')+2))
         self._log('已撤销上一次删除。')
@@ -1107,12 +1146,14 @@ class Studio:
                 self._restore_rows(state,range(1,state[0].count('\n')+2))
 
     def _reset_batch(self):
+        self._hide_notice()
         self._snapshot=self._text()
         self._undo_queue=None
         self.undo_btn.pack_forget()
         self._scenes.clear()
         self._episodes.clear()
         self._source=''
+        self._pending_archive=False
         self._selected.clear()
         self._row_status.clear()
         self._last_fail_names=[]
@@ -1278,7 +1319,8 @@ class Studio:
         self._selection_changed()
 
     def _selection_changed(self):
-        self._active_project=self._approved_text=''
+        if not self._csv_source():
+            self._active_project=self._approved_text=''
         self._last_fail_names=[]
         self._row_status.clear()
         for tag in ('hl_run','hl_ok','hl_fail'): self.name_box.tag_remove(tag,'1.0','end')
@@ -1405,7 +1447,9 @@ class Studio:
             self._last_title=self.final_title_var.get()
             self._refresh_editor()
             self._log(f'导入 {self._source}，共 {len(self._indices)} 条。')
-            if auto_preview:self._run_match_preview_async()
+            if auto_preview:
+                self._pending_archive=self._csv_source()
+                self._run_match_preview_async()
         except Exception as ex:
             messagebox.showerror('导入失败',str(ex),parent=self.root)
 
@@ -1416,21 +1460,34 @@ class Studio:
         self.import_file(auto_preview=auto_preview)
 
 
+    def _csv_source(self):
+        return not self.lite and self._source.lower().endswith('.csv')
+
     def _paths_changed(self,*args):
+        self._hide_notice()
+        if args and self._csv_source() and self._active_project:
+            if args[0]!=str(self.final_root_var):
+                self._render_plan()
+                return
+            self._pending_archive=True
         self._revision+=1
         self._active_project=self._approved_text=self._candidate=self._reason=''
-        if self._source and not self._running and self.final_root_var.get().strip():
+        if self._source and not self._running and (self.final_root_var.get().strip() or self._pending_archive):
             ticket=self._revision
-            self.root.after_idle(lambda:self._run_match_preview_async() if ticket==self._revision else None)
+            self.root.after(350,lambda:self._run_match_preview_async() if ticket==self._revision else None)
         self._render_plan()
 
     def _run_match_preview_async(self):
-        if self.lite or not self._source or not self.final_root_var.get().strip():return
+        if self.lite or not self._source:return
+        if not self.final_root_var.get().strip():
+            if self._pending_archive:
+                self._offer(self._revision,None,'尚未设置项目根目录')
+            return
         self._revision+=1
         ticket=self._revision
         base=self.final_root_var.get().strip()
         title=getattr(self,'_last_title','') or self.final_title_var.get().strip()
-        # 项目建议与文件名、任务勾选无关，名单校验只在执行及预览时进行。
+        # 按整份名单匹配，勾选只决定本次生成哪些条目。
         names=[s.split('\t',1)[0].strip() for s in self._text().splitlines() if s.strip()]
         self._reason='正在匹配项目…'
         self._render_plan()
@@ -1445,14 +1502,34 @@ class Studio:
         if self._revision!=ticket or self._running or self._active_project:return
         self._candidate=project or ''
         self._reason=reason
+        if self._pending_archive:
+            if project and reason=='剧名匹配':
+                try:
+                    self._approve(project,matched=True)
+                    return
+                except (ValueError,OSError) as ex:
+                    self._reason=str(ex)
+            elif project:
+                self._reason='有多个相似项目，请选择' if '多命中' in reason else '仅人名相似，请核对项目'
+            self._log('需要确认归档项目  '+self._reason)
+            self._render_plan()
+            if not self.root.grab_current():
+                self.project_dialog()
+            return
         self._log(('已匹配项目  '+project) if project else '未匹配  '+reason)
         self._render_plan()
 
     def choose_route(self,archive):
         if self._running:return
         if not archive:
+            self._hide_notice()
+            self._revision+=1
+            self._pending_archive=False
             self._active_project=self._approved_text=''
+            if not self._candidate:self._reason=''
             self._render_plan()
+            self._log('本次仅输出，不归档到项目。')
+        elif self._pending_archive:self.project_dialog()
         elif self._candidate and not self._active_project and not self.lite:
             try:self._approve(self._candidate)
             except (ValueError,OSError) as ex:messagebox.showwarning('项目不可用',str(ex),parent=self.root)
@@ -1462,17 +1539,54 @@ class Studio:
         if auto:self._run_match_preview_async()
         else:self.project_dialog()
 
-    def _approve(self,project):
+    def _approve(self,project,*,matched=False):
         if self.lite or not project or self._running:raise ValueError('请先选择项目。')
         plan=self._plan(project)
         plan.validate()
         self._revision+=1
-        if self._candidate!=project:self._reason='手动选择'
+        self._reason='剧名匹配' if matched else '手动选择'
         self._candidate=project
+        self._pending_archive=False
         self._active_project=project
         self._approved_text=self._text()
         self._render_plan()
-        self._log('本次已选择项目：'+plan.destination)
+        self._log(('已自动匹配并启用归档  ' if self._reason=='剧名匹配' else '本次已选择项目  ')+plan.destination)
+
+        self._show_match_notice(plan)
+        self._play_beep('match')
+
+    def _hide_notice(self):
+        if self._notice_timer:
+            self.root.after_cancel(self._notice_timer)
+            self._notice_timer=None
+        if self._notice:
+            self._notice.destroy()
+            self._notice=None
+
+    def _show_match_notice(self,plan):
+        self._hide_notice()
+        notice=self._notice=tk.Frame(self.root,bg='#17332F',highlightbackground='#378872',
+                                     highlightthickness=1,padx=14,pady=10)
+        dot=tk.Canvas(notice,width=28,height=28,bg=notice['bg'],bd=0,highlightthickness=0)
+        dot.pack(side='left',padx=(0,12))
+        dot.create_oval(1,1,27,27,fill=ACCENT,outline='')
+        dot.create_line(7,14,12,19,21,9,fill=BG,width=2,capstyle='round',joinstyle='round')
+        content=tk.Frame(notice,bg=notice['bg'])
+        content.pack(side='left')
+        title='匹配成功' if self._reason=='剧名匹配' else '归档项目已选定'
+        caption=label(content,title+'   ·   已启用项目归档',ACCENT,14,True)
+        caption.pack(anchor='w')
+        path=label(content,os.path.normpath(plan.destination),INK,12,wraplength=460,justify='left')
+        path.pack(anchor='w',pady=(3,0))
+        for w in (notice,dot,content,caption,path):
+            w.bind('<Button-1>',lambda e:self._hide_notice())
+        def slide(i):
+            if notice!=self._notice:return
+            notice.place(relx=.5,rely=1,y=-84+round(12*(1-i/8)**2),anchor='s')
+            notice.lift()
+            self._notice_timer=(self.root.after(16,slide,i+1) if i<8
+                                else self.root.after(2600,self._hide_notice))
+        slide(0)
 
     def project_dialog(self):
         if self._running or self.lite:return
@@ -1480,23 +1594,41 @@ class Studio:
             messagebox.showinfo('选择项目','请先导入或输入本次名单。',parent=self.root)
             return
         base=self.final_root_var.get().strip()
-        if not base:
+        self._hide_notice()
+        pending=self._pending_archive
+        if not base and not pending:
             self.pick_final_root()
             base=self.final_root_var.get().strip()
-        if not base:return
+            if not base:return
+        self._revision+=1
+        ticket=self._revision
+        if '正在匹配' in self._reason:
+            self._reason='请选择归档项目' if pending else ''
+            self._render_plan()
         top=tk.Toplevel(self.root)
         top.title('选择本次归档项目')
         dark_title(top)
         top.configure(bg=PAPER)
         top.transient(self.root)
-        top.geometry('620x490+%d+%d'%(max(0,self.root.winfo_rootx()+100),max(0,self.root.winfo_rooty()+28)))
+        self._center(top,640,512)
+        top.minsize(596,420)
         top.grab_set()
-        label(top,'选择本次归档项目',size=18,bold=True).pack(anchor='w',padx=22,pady=(18,4))
-        label(top,base,MUTED,12).pack(anchor='w',padx=22)
-        query=tk.StringVar()
-        entry=ttk.Entry(top,textvariable=query)
-        entry.pack(fill='x',padx=22,pady=(14,4))
-        label(top,'输入关键词筛选，点击列表中的项目查看完整路径。',MUTED,12).pack(anchor='w',padx=22)
+        header=row(top,22,(18,6))
+        glyph(header,'layers',ACCENT).pack(side='left')
+        label(header,'确认归档项目' if pending else '选择归档项目',size=18,bold=True).pack(side='left',padx=8)
+        label(header,'项目库   '+(base or '未设置'),MUTED,12,anchor='e',width=1).pack(side='right',fill='x',expand=True)
+        hint=label(top,self._reason if pending else '输入剧名或项目编号，也可以直接选择下方的项目。',
+                   '#FFCB83' if pending else MUTED,13,anchor='w',wraplength=552)
+        hint.pack(fill='x',padx=22)
+        search=row(top,22,(14,6))
+        query=tk.StringVar(value=self._last_title if pending else '')
+        retry=button(search,'重新匹配',lambda:rematch(),'soft',pad=14)
+        retry.pack(side='right',padx=(10,0))
+        retry.configure(state='disabled')
+        entry=ttk.Entry(search,textvariable=query,font=face(14))
+        entry.pack(fill='x',expand=True,side='left')
+        summary=label(top,'项目列表',MUTED,12)
+        summary.pack(anchor='w',padx=22)
         tail=tk.Frame(top,bg=PAPER)
         area=tk.Frame(top,bg=PAPER)
         area.pack(side='bottom',fill='x',padx=22,pady=(4,16))
@@ -1515,7 +1647,7 @@ class Studio:
             selected=box.curselection()
             ok.configure(state='normal' if selected else 'disabled')
             if not selected:
-                path.configure(text='未选中项目，取消后保留当前设置。')
+                path.configure(text='选择项目可查看最终目录。也可以点击「仅输出」跳过归档。')
                 return
             try:
                 plan=self._plan(box.get(selected[0]))
@@ -1525,35 +1657,70 @@ class Studio:
                 ok.configure(state='disabled')
         def fill(*_):
             box.delete(0,'end')
+            key=title_key(query.get().strip())
+            hits=[p for p in choices if key in title_key(p)]
             chosen=self._active_project or self._candidate
-            hits=[p for p in choices if query.get().strip().casefold() in p.casefold()]
+            if key and len(hits)==1:
+                chosen=hits[0]
+            if key and not hits and choices:
+                summary.configure(text='没找到同名项目，以下为全部项目')
+                hits=choices
+            else:
+                summary.configure(text=f'可选项目   {len(hits)}')
+            if pending and (not key or len(hits)>1):
+                chosen=''
             for i,p in enumerate(hits):
                 box.insert('end',p)
                 if p==chosen:
                     box.selection_set(i)
                     box.see(i)
             preview()
-        def confirm(*_):
-            if not box.curselection():return
-            try:self._approve(box.get(box.curselection()[0]))
-            except ValueError as ex:
+        def rematch(*_):
+            if not choices:return
+            title=query.get().strip()
+            matches=title_matches(choices,title)
+            if len(matches)!=1:
+                hint.configure(text=('找到多个相似项目，请从下方选择。' if matches else
+                                     '没有匹配到项目，请修改剧名或直接选择下方项目。'),fg='#FFCB83')
+                return
+            index=box.get(0,'end').index(matches[0])
+            box.selection_clear(0,'end')
+            box.selection_set(index)
+            confirm(title=title)
+        def confirm(*_,title=None):
+            if not box.curselection() or ticket!=self._revision:return
+            selected=box.get(box.curselection()[0])
+            try:self._approve(selected,matched=bool(title))
+            except (ValueError,OSError) as ex:
                 messagebox.showwarning('无法归档',str(ex),parent=top)
                 return
+            self._last_title=self._auto_title=title or selected
+            self.final_title_var.set(self._last_title)
             top.destroy()
+        def output_only():
+            top.destroy()
+            self.choose_route(0)
         ok=button(actions,'确认归档',confirm,'main')
         ok.pack(side='right')
         ok.configure(state='disabled')
-        button(actions,'取消',top.destroy,'plain').pack(side='right',padx=10)
+        button(actions,'仅输出',output_only,'plain',pad=16).pack(side='right',padx=10)
+        if not pending:button(actions,'取消',top.destroy,'link').pack(side='right')
         button(actions,'归档设置',lambda:(top.destroy(),self.options(2)),'link').pack(side='left')
         box.bind('<<ListboxSelect>>',preview)
         box.bind('<Double-Button-1>',confirm)
         query.trace_add('write',fill)
+        entry.bind('<Return>',rematch)
+        box.bind('<Return>',confirm)
         top.bind('<Escape>',lambda e:top.destroy())
         def loaded(items,error):
-            if not top.winfo_exists():return
+            if not top.winfo_exists() or ticket!=self._revision:return
             choices.extend(items)
             fill()
-            if error or not choices:path.configure(text=error or '此目录下没有可选项目。')
+            if choices:
+                retry.configure(state='normal')
+            else:
+                path.configure(text=error or '此目录下没有可选项目。')
+                entry.configure(state='disabled')
         def worker():
             try:
                 with os.scandir(base) as it:items=sorted(e.name for e in it if e.is_dir())
@@ -1561,8 +1728,19 @@ class Studio:
             except OSError as ex:items,error=[],str(ex)
             try:self.root.after(0,loaded,items,error)
             except (RuntimeError,tk.TclError):pass
-        threading.Thread(target=worker,daemon=True).start()
+        if base:
+            threading.Thread(target=worker,daemon=True).start()
+        else:
+            loaded([],'请在归档设置中选择项目根目录，或点击「仅输出」。')
+        entry.selection_range(0,'end')
         entry.focus_set()
+
+    def _execution_plan(self):
+        if self._pending_archive:
+            raise ValueError('请先确认归档项目，或点击「仅输出」。')
+        plan=self._plan()
+        plan.validate()
+        return plan
 
     def _plan(self,project=None):
         if project is None:
@@ -1581,13 +1759,21 @@ class Studio:
             self.footer_path.configure(text=str(ex))
             return
         active=bool(plan.project)
+        pending=self._pending_archive
+        matching='正在匹配' in self._reason
+        if not self._running:
+            for widget in (self.start_btn,self.preview_btn):
+                widget.configure(state='disabled' if pending else 'normal')
+            self.rerun_btn.configure(state='normal' if self._last_fail_names and not pending else 'disabled')
+        if not self.lite:
+            self.project_btn.configure(text='重新匹配' if pending else '更换项目')
         self.library_path.configure(text='项目库    '+(self.final_root_var.get() or '未设置'))
-        self.match_badge.configure(text=('本批已启用' if active else
-            ('已匹配项目' if self._reason!='手动选择' else '上次选择') if self._candidate else
+        self.match_badge.configure(text=('正在匹配…' if pending and matching else '待选择项目' if pending else '已启用归档' if active else
+            '仅输出' if self._candidate else
             ('正在匹配…' if '正在匹配' in self._reason else '未匹配' if self._reason else '')),
             fg=ACCENT if self._candidate or active else MUTED)
         for i,(card,head,badge,lb,dot,desc) in enumerate(self.routes):
-            on=i==int(active)
+            on=i==int(active or pending)
             bg='#16342F' if on else PAPER
             card.configure(highlightbackground=ACCENT if on else BORDER,highlightcolor=ACCENT if on else BORDER)
             for w in (card,head,badge,lb,dot,desc):w.configure(bg=bg)
@@ -1597,21 +1783,22 @@ class Studio:
             if on:dot.create_oval(6,6,12,12,fill=ACCENT,outline=ACCENT)
             if not i:
                 text=plan.output
+            elif pending:text=self._last_title or '等待选择项目'
             elif active:text=plan.project
             elif self._candidate:text=self._candidate
-            else:text='导入名单后自动匹配，也可手动选择'
+            else:text='导入 CSV 自动归档，也可手动选择'
             if i:
                 lb.configure(text='本批归档到项目' if active else '项目归档')
-                if self._candidate:desc.configure(fg=ACCENT)
-                else:desc.configure(fg=MUTED)
+                desc.configure(fg=ACCENT if active else MUTED)
             desc.configure(text=text if len(text)<37 else text[:12]+'…'+text[-20:],height=1)
         if active:
             policy='移入项目' if plan.move else '复制到项目，保留原件'
             note=policy+'  ·  同名'+self.conflict_var.get()
+        elif pending:note='正在查找项目，可随时切回仅输出。' if matching else '请重新匹配或选择仅输出。'
         elif self.lite:note='仅保存到上方输出目录。'
-        elif self._candidate:note='点击上方项目可启用归档，仅本批有效。'
+        elif self._candidate:note='当前仅输出，点击项目可启用归档。'
         elif self._reason:note=self._reason
-        else:note='勾选补做时，默认只保存到输出目录。'
+        else:note='手动输入或粘贴名单时默认仅输出。'
         self.route_note.configure(text=note,fg=ACCENT if active else MUTED)
         self.format_label.configure(text='MP4 + MOV' if self.transparent_var.get() else 'MP4')
         n=len(self._selected or self._indices)
@@ -1620,29 +1807,36 @@ class Studio:
             self.count_label.configure(text=f'0 / {n}')
         if self._selected and self.resume_var.get():
             scope+='   ·   跳过已有成片'
+        if pending:
+            self.footer_title.configure(text=f'{scope}   ·   项目归档',fg=INK)
+            self.footer_path.configure(text='正在查找项目…' if matching else '请重新匹配项目，或切换为仅输出')
+            self.start_btn.configure(text='  匹配中…' if matching else '  待选择项目')
+            return
         title=('移入项目' if plan.move else '复制到项目') if active else '仅输出'
         self.footer_title.configure(text=f'{scope}   ·   {title}'+('   ·   同名'+self.conflict_var.get() if active else ''),fg=INK)
         self.footer_path.configure(text=plan.destination)
         self.start_btn.configure(text='  '+('生成并归档' if active else '开始批量')+(f'  {n}' if n else ''))
 
     def copy_destination(self):
+        if self._pending_archive:return
         self.root.clipboard_clear()
         self.root.clipboard_append(self.footer_path.cget('text'))
         self._log('已复制本次成片路径')
 
     def _finish_scope(self):
-        self._active_project=self._approved_text=''
+        if not self._csv_source():
+            self._active_project=self._approved_text=''
         self._controls(False)
         self._render_plan()
         if self._current_plan and self._current_plan.project:
-            self._log('本批结束，下一批默认仅输出。')
+            self._log('本名单保留归档项目。' if self._csv_source() else '本批结束，下一批默认仅输出。')
         self._current_plan=None
 
     def show_help(self):
         messagebox.showinfo('工作台使用说明',
             '1. 输入姓名或导入名单。双文本可从 Excel 粘贴姓名、身份两列。\n\n'
-            '2. 默认做全部，勾选左侧方框可只做几个人。名单或选择变化时切回仅输出。\n\n'
-            '3. 点击匹配的项目即可启用归档，也可点更换项目后确认。仅本次有效。\n\n'
+            '2. 默认生成全部。导入 CSV 自动查找项目，手输或粘贴默认仅输出。\n\n'
+            '3. 匹配成功自动归档。未匹配时可修改剧名重试、直接选项目或切换为仅输出。\n\n'
             '4. 单文本请先在剪映中选中文字条。双文本在截图中先标记姓名，再标记身份。'
             '请避开白色播放头，运行期间不要操作剪映或剪贴板。\n\n'
             '5. 开启断点续跑会跳过已有成片。补做旧角色时请关闭。',parent=self.root)

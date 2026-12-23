@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 import dual_text
 from studio import Studio, dark_title, PAPER, INK, BG, MUTED
 from ui_fonts import face
-from output_plan import plan_for, folder_name, media_stem
+from output_plan import plan_for, folder_name, media_stem, title_matches, title_key
 from src.pyJianYingDraft.jianying_controller import JianyingController, AutomationError
 
 user32 = ctypes.windll.user32
@@ -341,21 +341,21 @@ def match_project(root: str, title: str, names=None):
     兜底: 候选项目 人名条/ 里已有文件的文件名与本次名字集合重合度过半。
     """
     try:
-        subs = [d for d in sorted(os.listdir(root))
-                if os.path.isdir(os.path.join(root, d))]
+        with os.scandir(root) as entries:
+            subs = sorted(d.name for d in entries if d.is_dir())
     except Exception:
         return None, '根目录不可读'
     if not subs:
         return None, '根目录下没有项目文件夹'
 
-    nt = norm_title(title) if title else ''
+    nt = title_key(title) if title else ''
     if nt:
-        cands = [d for d in subs if nt in norm_title(d)]
+        cands = title_matches(subs, title)
         if len(cands) == 1:
             return cands[0], '剧名匹配'
         if len(cands) > 1:
             # 多个命中时取与剧名最接近的(归一化长度差最小)
-            best = min(cands, key=lambda d: abs(len(norm_title(d)) - len(nt)))
+            best = min(cands, key=lambda d: abs(len(title_key(d)) - len(nt)))
             return best, '剧名匹配(多命中取最接近)'
 
     # 兜底: 用已有成片的文件名与本次名字集合比重合度
@@ -1314,6 +1314,8 @@ class App(Studio):
             'window_size': self._current_window_size(),
             'project': self.project_var.get().strip(),
             'open_dir': bool(self.open_dir_var.get()),
+            'sound': self.sound_var.get(),
+            'sound_events': {key:var.get() for key,var in self.cue_vars.items()},
             'auto_run': bool(self.auto_run_var.get()),
             'resolution': self.res_var.get(),
             'framerate': self.fps_var.get(),
@@ -1325,6 +1327,11 @@ class App(Studio):
         """把设置 dict 应用到界面 (忽略不存在的键)"""
         if not isinstance(data, dict):
             return
+        self._pending_archive = False
+        events=data.get('sound_events')
+        if isinstance(events,dict):
+            for key,var in self.cue_vars.items():
+                if key in events:var.set(bool(events[key]))
         self._paths_changed()
         if self.lite:
             data = dict(data, final_root='', final_title='', project='')
@@ -1344,6 +1351,7 @@ class App(Studio):
             'window_size': lambda v: self._apply_window_size(v),
             'project': lambda v: self.project_var.set(str(v)),
             'open_dir': lambda v: self.open_dir_var.set(bool(v)),
+            'sound': lambda v: self.sound_var.set(bool(v)),
             'auto_run': lambda v: self.auto_run_var.set(bool(v)),
             'resolution': lambda v: self.res_var.set(str(v)),
             'framerate': lambda v: self.fps_var.set(str(v)),
@@ -1612,8 +1620,7 @@ class App(Studio):
         误判成“手填”而挡住新导入(之前的 bug)。
         """
         try:
-            stem = os.path.splitext(os.path.basename(path))[0]
-            cand = clean_title(stem) or os.path.basename(os.path.dirname(path))
+            cand = clean_title(os.path.basename(path)) or os.path.basename(os.path.dirname(path))
             if not cand:
                 return
             cur = self.final_title_var.get().strip()
@@ -1624,7 +1631,7 @@ class App(Studio):
                 return
             self.final_title_var.set(cand)
             self._auto_title = cand
-            self._log(f'按文件名查找项目建议：{cand}')
+            self._log(f'按文件名查找项目：{cand}')
         except Exception as ex:
             self._log(f'自动填剧名失败: {ex}')
 
@@ -1780,8 +1787,7 @@ class App(Studio):
             names = self._get_names()
             if not names:
                 raise ValueError('请先填写姓名。')
-            plan = self._plan()
-            plan.validate()
+            plan = self._execution_plan()
         except ValueError as ex:
             messagebox.showwarning('检查任务', str(ex))
             return
@@ -1850,8 +1856,7 @@ class App(Studio):
             return
         self._last_pairs = {n: self._pair_data[n] for n in names} if self._dual else {}
         try:
-            plan = self._plan()
-            plan.validate()
+            plan = self._execution_plan()
         except ValueError as ex:
             messagebox.showwarning('检查成片去向', str(ex))
             return
@@ -1877,6 +1882,9 @@ class App(Studio):
         if hasattr(self, 'pause_btn'):
             self.pause_btn.config(state='normal', text='暂停')
         self._running = True
+        self._hide_notice()
+        self._failure_notified = False
+        self._play_beep('start')
         self._paint_gutter()
         self.prog_var.set('启动中...')
         self._start_time = time.time()
@@ -1935,11 +1943,19 @@ class App(Studio):
             self._last_fail_names = [n for n, v in results.items() if not v]
         if self._last_fail_names:
             self.rerun_btn.config(state='normal')
-            self._play_beep('fail')
             self._log(f'↻ 共{len(self._last_fail_names)}个失败, 可点"重跑失败"重新尝试')
         elif completed:
             self.rerun_btn.config(state='disabled')
-            self._play_beep('ok')
+        if not self._cancel_requested:
+            runner=self._runner
+            incomplete=(not completed or getattr(runner,'restore_error','') or
+                        getattr(runner,'_transparent_fails',0) or
+                        (getattr(runner,'pinned_project','') and
+                         len(getattr(runner,'_produced',()))>getattr(runner,'_final_delivered',0)))
+            if incomplete:
+                self._notify_failure()
+            elif not self._failure_notified:
+                self._play_beep('ok')
         self.progress_view(results=results, names=names)
         self._finish_scope()
         if not results:
@@ -2012,16 +2028,21 @@ class App(Studio):
             self._log(f'   (名字列表保持为原全量 {len(onscreen)} 个, 未被覆盖)')
         self._start_run(fails, self.outdir_var.get().strip() or DEFAULT_OUTDIR)
 
-    def _play_beep(self, kind='ok'):
-        """提示音: ok=完成/成功, fail=有失败。用 winsound 标准库, 无声环境静默"""
+    def _notify_failure(self):
+        if not self._failure_notified and not self._cancel_requested:
+            self._failure_notified=True
+            self._play_beep('fail')
+
+    def _play_beep(self, kind='ok', preview=False):
+        """本机异步播放，不等待声音结束，也不改变系统音量。"""
+        if kind not in self.cue_vars:return
+        if not preview and not (self.sound_var.get() and self.cue_vars[kind].get()):return
         try:
             import winsound
-            if kind == 'fail':
-                winsound.MessageBeep(winsound.MB_ICONHAND)
-            else:
-                winsound.MessageBeep(winsound.MB_ICONASTERISK)
-        except Exception:
-            pass
+            path=resource_path(os.path.join('sounds',kind+'.wav'))
+            winsound.PlaySound(path,winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        except (ImportError,RuntimeError,OSError):
+            if preview:self._log('无法播放提示音，请检查音频设备或程序资源。')
 
     def _on_progress(self, idx, total, name, status):
         if threading.current_thread() is not threading.main_thread():
@@ -2030,6 +2051,7 @@ class App(Studio):
         completed = idx - int(status == 'running')
         pct = int(completed / total * 100) if total else 0
         # 高亮当前处理行 (在名字列表里)
+        if status=='fail':self._notify_failure()
         self._highlight_name(name, status)
         self.progress_view(name,status,batch_size=total+len(getattr(self._runner,'_skipped',())))
         # 进度文字(醒目)
