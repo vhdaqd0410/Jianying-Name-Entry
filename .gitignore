@@ -10,3 +10,6 @@ config.json
 templates.json
 backup_*/
 _*test*.py
+studio_config.json
+studio_templates.json
+studio_history.json

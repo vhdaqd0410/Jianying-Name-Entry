@@ -78,7 +78,7 @@ app.final_root_var.set(r'O:\AI漫剧剪辑一组')   # 即使误设了根目录�
 app._run_match_preview_async()
 for _ in range(20):
     root.update(); time.sleep(0.03)
-dialogs = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+dialogs = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel) and w.winfo_ismapped()]
 ck('未弹匹配预览', len(dialogs) == 0, dialogs)
 ck('日志无“跳过自动匹配预览”提示', '跳过自动匹配预览' not in app._log_text())
 

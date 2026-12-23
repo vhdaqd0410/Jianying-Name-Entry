@@ -155,8 +155,11 @@ app.pause_btn.config(state='normal')
 # ================= 3. 重跑不丢名单 =================
 print('--- 重跑失败不覆盖名字列表 ---')
 full = ['Alpha', 'Beta', 'Gamma']
+before = app._get_names()
 app._set_names(full)
+ck('运行期间名单锁定', app._get_names() == before)
 app._running = False
+app._set_names(full)
 started = {}
 app._start_run = lambda names, outdir: started.update(names=list(names))
 app._last_fail_names = ['Beta']

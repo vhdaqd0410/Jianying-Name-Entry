@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# 海外人名条批量生成 · 精简版 · onefile 单文件打包配置
+# 海外人名条工作台 · 精简版 · onefile 单文件打包配置
 #
 # 与完整版共用同一份 gui_batch.pyw，只靠打包时打入 lite.txt 标记切换为精简版：
 #   - 只输出到输出目录，不做自动归档（不匹配剧名、不剪切到项目文件夹）
@@ -57,7 +57,7 @@ _comtypes_mods = [
     'comtypes._post_coinit',
 ]
 
-name = '海外人名条批量生成-精简版'
+name = '海外人名条工作台-精简版'
 
 a = Analysis(
     ['gui_batch.pyw'],
