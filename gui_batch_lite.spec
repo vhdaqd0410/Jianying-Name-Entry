@@ -71,7 +71,7 @@ a = Analysis(
     ],
     hookspath=[],
     runtime_hooks=[],
-    excludes=['numpy', 'pandas', 'matplotlib', 'PIL',
+    excludes=['numpy', 'pandas', 'matplotlib',
               'win32com', 'pythoncom', 'pywintypes'],
     noarchive=False,
 )

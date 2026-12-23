@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
 """海外人名条批量生成 · 界面版 (方案B)
-复用 batch12 内核: UIA SetValue 替换 → Ctrl+M 导出 → wait_for_export_completion → 移动归置
+复用 batch12 内核: 键盘粘贴并复核 → Ctrl+M 导出 → wait_for_export_completion → 移动归置
 特点: 文件一出现即移动, 不依赖关掉成功弹窗; 失败单独重跑; 界面+日志
 启动: 双击 gui_batch.pyw 或 `uv run python gui_batch.pyw`
 """
 import sys, os, time, ctypes, shutil, threading, argparse
 import tkinter as tk
+import json
+if sys.stdout is not None and hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 from tkinter import ttk, filedialog, messagebox
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import dual_text
 from src.pyJianYingDraft.jianying_controller import JianyingController, AutomationError
 
 user32 = ctypes.windll.user32
@@ -234,6 +238,22 @@ def set_clipboard(text):
     subprocess.run(['clip'], input=text.encode('utf-16le'), shell=True, check=True)
     time.sleep(T_CLIPBOARD)
 
+def paste_dual(value, tb, check):
+    # 保留文本片段和段落格式，不能先按 Delete。
+    import uiautomation as uia
+    check()
+    click(tb[1], tb[2])
+    time.sleep(T_CLICK_TEXTBOX)
+    check()
+    if not uia.SetClipboardText(value) or uia.GetClipboardText() != value:
+        raise RuntimeError('剪贴板写入失败')
+    ctrl_key(0x41)
+    time.sleep(.15)
+    check()
+    ctrl_key(0x56)
+    time.sleep(T_PASTE_WAIT)
+
+
 def key(vk):
     # 带扫描码的键盘事件: 剪映等现代编辑器对扫描码=0的合成按键可能不响应
     scan = user32.MapVirtualKeyW(vk, 0)
@@ -340,8 +360,13 @@ class BatchRunner:
     """批量导出运行器(在后台线程跑, 界面用回调更新)"""
     def __init__(self, ctrl, outdir, resolution=None, framerate=None, log_cb=None, progress_cb=None, dry_run=False,
                  transparent=False, ffmpeg_path='', final_root='', final_title='', final_subdir=FINAL_SUBDIR,
-                 final_move=True, conflict_policy='ask', conflict_cb=None, resume=False, export_dir=''):
+                 final_move=True, conflict_policy='ask', conflict_cb=None, resume=False, export_dir='', pairs=None, picker=None):
         self.ctrl = ctrl
+        self.pairs = pairs or {}
+        self.picker = picker
+        self.tracks = None
+        self.restore_error = ''
+        self.saved_pairs = {}
         self.outdir = outdir
         self.resolution = resolution
         self.framerate = framerate
@@ -390,7 +415,7 @@ class BatchRunner:
         self.log_cb(msg)
 
     # ---- 文本框查找 (过滤底部数字框, 只取人名框 w>=80, y<900)
-    def find_edit(self):
+    def find_edit(self, dual=False):
         root = self.ctrl.app; SEEN = set(); res = []
         def f(c, d=0):
             if d > 12: return
@@ -402,7 +427,7 @@ class BatchRunner:
                 if c.ControlTypeName == 'EditControl':
                     try: v = c.GetValuePattern().Value if c.GetValuePattern() else ''
                     except: v = ''
-                    if v and not v.lstrip('-').replace('.','').isdigit():
+                    if v and (dual or not v.lstrip('-').replace('.','').isdigit()):
                         try:
                             r = c.BoundingRectangle
                             l, t, rr, b = int(r.left), int(r.top), int(r.right), int(r.bottom)
@@ -414,17 +439,22 @@ class BatchRunner:
             except: pass
         f(root); return res
 
-    def get_textbox(self, timeout=20):
+    def get_textbox(self, timeout=20, dual=False):
         t0 = time.time()
         while time.time() - t0 < timeout:
-            if self._stop.is_set(): return None
-            for v, cx, cy, c in self.find_edit():
+            if self._stop.is_set() and not dual: return None
+            for v, cx, cy, c in self.find_edit(dual):
                 try:
                     r = c.BoundingRectangle
                     w = int(r.right) - int(r.left)
                 except:
                     w = 0
-                if cy < 900 and w >= 80:
+                if dual:
+                    rect = self.ctrl.app.BoundingRectangle
+                    if (cx > rect.left + (rect.right-rect.left)*.60 and cy < rect.top + (rect.bottom-rect.top)*.55
+                            and w >= 100 and r.bottom-r.top >= 35):
+                        return (v, cx, cy, c)
+                elif cy < 900 and w >= 80:
                     return (v, cx, cy, c)
             time.sleep(0.5)
         return None
@@ -481,6 +511,8 @@ class BatchRunner:
                 dirs.append(p)
         add(getattr(self, 'export_dir', ''))
         add(self.outdir)
+        if self.pairs:
+            add(DEFAULT_OUTDIR)  # 用户常将剪映本身的导出路径设置在桌面人名条子目录
         add(getattr(self, '_outdir_actual', None))
         for c in self.EXPORT_DIR_CANDIDATES:
             add(c)
@@ -559,7 +591,7 @@ class BatchRunner:
                     before_snap[p] = (0, 0)
         t0 = time.time()
         while time.time() - t0 < timeout:
-            if self._stop.is_set():
+            if self._stop.is_set() and (not self.pairs or time.time()-t0 > 2):
                 return None
             hit = self._diff_exports(before_snap)
             if hit:
@@ -604,9 +636,24 @@ class BatchRunner:
     # ---- 单名字处理, 返回 True=成功
     def process_one(self, name, before_set):
         self._log(f'\n=== {name} ===')
+        if self.pairs and self.dry_run:
+            self._log('  身份：' + (self.pairs[name] or '（隐藏）'))
         # 干跑模式: 不操作剪映, 只模拟预览
         if self.dry_run:
             return self._process_one_dry(name)
+        if self.pairs:
+            self._log('  身份：' + (self.pairs[name] or '（隐藏）'))
+            self.tracks.replace(name, self.pairs[name])
+            if self._stop.is_set():
+                return False
+            self._log('  两轨切换复核通过')
+            before_set = self._snapshot_exports()
+            self.tracks.check()
+        elif not self._replace_single(name):
+            return False
+        return self._export_one(name, before_set)
+
+    def _replace_single(self, name):
         # 确保剪映前台+文本框可见
         try:
             hwnd = self.ctrl.app.NativeWindowHandle
@@ -621,13 +668,15 @@ class BatchRunner:
                 self._log('  仍无文本框,失败'); return False
         self._log(f'  当前: {tb[0]!r}')
 
-        # 替换 (UIA SetValue) + 强验证: 读回确认文字真的被替换, 否则不导出
+        # 键盘粘贴 + 强验证: 读回确认文字真的被替换, 否则不导出
         if not self.set_name(name, tb[3]):
             self._log(f'  !!文字未确认替换为{name}, 中止本次导出')
             return False
         self._log(f'  已替换并确认: {name!r}')
 
-        # 导出
+        return True
+
+    def _export_one(self, name, before_set):
         ctrl_key(0x4D); time.sleep(T_AFTER_EXPORT_KEY)
         self._log('  已按Ctrl+M')
         key(0x0D); time.sleep(T_AFTER_ENTER)
@@ -657,8 +706,10 @@ class BatchRunner:
 
         # 移动归置 (文件名与名字一致); 用 _outdir_actual 才能落到 项目名_日期/ 归档子目录
         target = os.path.join(self._outdir_actual, name + '.mp4')
-        if os.path.exists(target):
-            target = os.path.join(self._outdir_actual, name + '(1).mp4')
+        serial = 0
+        while os.path.exists(target) or (self.transparent and os.path.exists(target[:-4] + '_透明.mov')):
+            serial += 1
+            target = os.path.join(self._outdir_actual, f'{name}({serial}).mp4')
         try:
             # 同盘用原子replace更快; 跨盘(如桌面C盘→O盘)用shutil.move自动copy+delete
             if os.path.splitdrive(src)[0].lower() == os.path.splitdrive(target)[0].lower():
@@ -684,6 +735,9 @@ class BatchRunner:
                     self._transparent_fails += 1
             # 仅登记产物, 不搬; 整批输出完成后由 deliver_all() 统一投送
             self._produced.extend(produced)
+            if self.pairs:
+                self.saved_pairs[name] = produced.copy()
+                self._record_pair(name)
             return True
         except Exception as ex:
             self._log(f'  移动失败:{ex}')
@@ -830,6 +884,12 @@ class BatchRunner:
                 else:
                     stat['moved'] += 1
                     self._log(f'  ⇢ 已{verb}: {os.path.basename(target)}')
+                if self.pairs:
+                    for key, paths in self.saved_pairs.items():
+                        if src in paths:
+                            paths[paths.index(src)] = target
+                            self._record_pair(key)
+                            break
                 self._final_moved += 1
             except Exception as ex:
                 stat['failed'] += 1
@@ -860,7 +920,7 @@ class BatchRunner:
                          '-vf', 'colorkey=black:0.15:0.1,format=yuva444p10le',
                          '-c:v', 'prores_ks', '-profile:v', '4',
                          '-pix_fmt', 'yuva444p10le', '-an', out_mov],
-                        capture_output=True, text=True, timeout=180)
+                        capture_output=True, text=True, errors='replace', timeout=180)
             if r.returncode == 0 and os.path.exists(out_mov) and os.path.getsize(out_mov) > 0:
                 self._log(f'  ✦ 已转透明: {os.path.basename(out_mov)}')
                 return True
@@ -892,6 +952,34 @@ class BatchRunner:
         return True
 
     # ---- 批量入口
+    def _record_pair(self, name):
+        try:
+            files = [[path, os.stat(path).st_size, os.stat(path).st_mtime_ns]
+                     for path in self.saved_pairs[name]]
+            with open(os.path.join(self._outdir_actual, 'dual_resume.jsonl'), 'a', encoding='utf8') as f:
+                f.write(json.dumps([name, self.pairs[name], files], ensure_ascii=False) + '\n')
+        except OSError as ex:
+            self._log(f'无法写入双文本续跑记录：{ex}')
+
+    def _matched_pairs(self):
+        found = set()
+        try:
+            with open(os.path.join(self._outdir_actual, 'dual_resume.jsonl'), encoding='utf8') as f:
+                for line in f:
+                    try:
+                        name, role, files = json.loads(line)
+                        if self.pairs.get(name) != role or not files or (self.transparent and len(files) < 2):
+                            continue
+                        if all(os.path.dirname(path) in (self._outdir_actual, self._final_dir)
+                               and size > 0 and os.stat(path).st_size == size
+                               and os.stat(path).st_mtime_ns == stamp for path, size, stamp in files):
+                            found.add(name)
+                    except (ValueError, TypeError, OSError, KeyError):
+                        continue
+        except FileNotFoundError:
+            pass
+        return found
+
     def _produced_names(self):
         """断点续跑: 扫输出目录与最终目录, 收集已经出过的成片名(不含扩展名)。
         包含被重命名为 姓名(1).mp4 的情况, 一并归到 姓名。"""
@@ -940,7 +1028,7 @@ class BatchRunner:
         self._done_names = set()
         self._skipped = []
         if self.resume and not self.dry_run:
-            self._done_names = self._produced_names()
+            self._done_names = self._matched_pairs() if self.pairs else self._produced_names()
             hit = [n for n in names if n in self._done_names]
             if hit:
                 self._log(f'\n[断点续跑] 已有 {len(hit)}/{len(names)} 条成片, 将跳过: ' +
@@ -954,6 +1042,23 @@ class BatchRunner:
         else:
             todo = list(names)
 
+        if self.pairs and not self.dry_run:
+            if any(n not in self.pairs for n in names):
+                raise ValueError('缺少姓名对应的身份，已取消。')
+            self.tracks = dual_text.DualTracks(self, click, paste_dual)
+            self.tracks.bind(self.picker)
+        try:
+            results, run_start = self._run_rows(todo)
+        finally:
+            if self.tracks:
+                try:
+                    self.tracks.restore()
+                except Exception as ex:
+                    self.restore_error = f'原文恢复未确认：{ex}。请核对 {self.tracks.original!r}'
+                    self._log(self.restore_error)
+        return self._summarize(names, results, run_start, outdir)
+
+    def _run_rows(self, todo):
         before_set = self._snapshot_exports()
         results = {}
         run_start = time.time()
@@ -966,16 +1071,34 @@ class BatchRunner:
             if self._stop.is_set():
                 self._log('\n(已停止)')
                 break
+            if self.tracks and idx > 1:
+                self.tracks.window.SetActive()
+                time.sleep(.25)
             self.progress_cb(idx, len(todo), name, 'running')
             t0 = time.time()
-            ok = self.process_one(name, before_set)
+            try:
+                ok = self.process_one(name, before_set)
+            except Exception as ex:
+                if not self.pairs:
+                    raise
+                self._log(f'双轨任务中断：{ex}')
+                ok = False
+            if self.pairs and not ok:
+                self._stop.set()
             results[name] = ok
             self._per_name_time[name] = time.time() - t0
             self.progress_cb(idx, len(todo), name, 'ok' if ok else 'fail')
             time.sleep(T_BETWEEN_NAMES)
 
-        # 跳过的名字按成功计入结果, 便于 run_log 与后续流程一致
-        skipped = [n for n in names if n not in results]
+        return results, run_start
+
+    def _summarize(self, names, results, run_start, outdir):
+        skipped = [n for n in names if n in self._done_names]
+        if self.pairs:
+            pending = [n for n in names if n not in results and n not in self._done_names]
+            if pending:
+                self._log(f'还有 {len(pending)} 条未处理，已加入重跑名单')
+                results.update(dict.fromkeys(pending, False))
         self._skipped = skipped
         for n in skipped:
             results[n] = True
@@ -1010,6 +1133,7 @@ class BatchRunner:
         total_time = time.time() - run_start
         rows = []
         for name in names:
+            if name not in results: continue
             ok = results.get(name, False)
             rows.append({
                 '时间戳': time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -1371,16 +1495,34 @@ class App:
         # ---------- 卡片② 名字列表 ----------
         card2 = ttk.Labelframe(left, text='名字列表', style='TLabelframe')
         card2.pack(fill='x', padx=0, pady=(0, self.PAD_CARD))
+        self._running = False
+        self._pair_data = {}
+        self._last_pairs = {}
+        self._dual = False
+        self._draft_lists = {}
+        self.mode_var = tk.StringVar(value='单文本')
+        mode_row = ttk.Frame(card2)
+        mode_row.pack(fill='x', padx=self.PAD_X, pady=(6, 0))
+        self.mode_box = ttk.Combobox(mode_row, textvariable=self.mode_var, width=10,
+                                     values=('单文本', '双文本'), state='readonly')
+        self.mode_box.pack(side='left')
+        self.mode_box.bind('<<ComboboxSelected>>', self._change_mode)
+        self.mode_hint = ttk.Label(mode_row, text='每行一个名字', foreground=self.C_HINT)
+        self.mode_hint.pack(side='left', padx=8)
         btns = ttk.Frame(card2); btns.pack(anchor='w', padx=self.PAD_X, pady=(8, 3))
-        ttk.Button(btns, text='从CSV导入', command=self.load_csv).pack(side='left', padx=(0, 5))
+        self.csv_btn = ttk.Button(btns, text='从CSV导入', command=self.load_csv)
+        self.csv_btn.pack(side='left', padx=(0, 5))
         ttk.Button(btns, text='从TXT导入', command=self.load_txt).pack(side='left', padx=(0, 5))
         ttk.Button(btns, text='粘贴', command=self.paste_names).pack(side='left', padx=(0, 5))
         ttk.Button(btns, text='清空', command=self.clear_names).pack(side='left')
-        ttk.Label(btns, text='每行一个名字', foreground=self.C_HINT).pack(side='right')
+        self.pair_heading = ttk.Frame(card2)
+        ttk.Label(self.pair_heading, text='姓名  ·  成片文件名', width=29, foreground='#175395').pack(side='left')
+        ttk.Label(self.pair_heading, text='身份  ·  可留空', foreground='#175395').pack(side='left')
         self.name_box = tk.Text(card2, height=5, font=self._F['mono'], bg='#ffffff',
                                 relief='flat', bd=0, highlightthickness=1,
                                 highlightbackground=self.C_BORDER, highlightcolor=self.C_BORDER)
         self.name_box.pack(fill='x', padx=self.PAD_X, pady=(0, 8))
+        self.name_box.bind('<<Paste>>', self._paste_event)
         self.name_box.tag_configure('hl_run', background='#fff3cd', foreground='#856404')
         self.name_box.tag_configure('hl_ok', background='#d4edda', foreground='#155724')
         self.name_box.tag_configure('hl_fail', background='#f8d7da', foreground='#721c24')
@@ -1502,6 +1644,10 @@ class App:
         self.rerun_btn = ttk.Button(ctl, text='↻ 重跑失败', command=self.rerun_failed,
                                     state='disabled', style='Rerun.TButton')
         self.rerun_btn.pack(side='left', padx=(6, 0))
+
+        for button in ctl.winfo_children():
+            button.configure(width=0, padding=(5, 7))
+            button.pack_configure(fill='x', expand=True)
 
         # 断点续跑贴在控制区上方(与“开始”同时看到, 属于本趟怎么跑)
         opt_row = ttk.Frame(bottom); opt_row.pack(fill='x', pady=(6, 0))
@@ -1650,6 +1796,7 @@ class App:
     def _collect_settings(self):
         """把当前界面所有可持久化设置收集成 dict"""
         return {
+            'dual_text': self._dual,
             'jianying_path': self.jy_path_var.get().strip(),
             'output_dir': self.outdir_var.get().strip(),
             'final_root': self.final_root_var.get().strip(),
@@ -1673,6 +1820,9 @@ class App:
         """把设置 dict 应用到界面 (忽略不存在的键)"""
         if not isinstance(data, dict):
             return
+        if 'dual_text' in data and not self._running:
+            self.mode_var.set('双文本' if data['dual_text'] else '单文本')
+            self._change_mode()
         mapping = {
             'jianying_path': lambda v: self.jy_path_var.set(str(v)),
             'output_dir': lambda v: self.outdir_var.set(str(v)),
@@ -1917,6 +2067,9 @@ class App:
         """显示使用帮助"""
         help_text = (
             "海外人名条批量生成 · 使用说明\n\n"
+            "双文本：打开剪映草稿，让两个文字片段都可见。导入 Excel、CSV、TXT 或直接粘贴两列。\n"
+            "姓名和身份用 Tab 分隔。身份留空则隐藏该行身份。点击开始，在截图上先点姓名、再点身份。\n"
+            "选文字片段中部，避开播放头。运行时请勿切换窗口或移动时间线，结束会尝试恢复原文。\n\n"
             "1. 剪映路径\n"
             "   设置 JianyingPro.exe 位置; 点'自动探测'自动找, 或'浏览'手动选。\n"
             "   点'启动剪映'可拉起剪映(若未在前台)。\n\n"
@@ -2044,7 +2197,71 @@ class App:
         except Exception:
             pass
 
+    def _change_mode(self, event=None):
+        active = self.mode_var.get() == '双文本'
+        if active == self._dual:
+            return
+        self._draft_lists[self._dual] = self.name_box.get('1.0', 'end-1c')
+        self._dual = active
+        self.name_box.delete('1.0', 'end')
+        self.name_box.insert('1.0', self._draft_lists.get(active, ''))
+        self.mode_hint.config(text='从表格粘贴两列，或用 Tab 分隔' if active else '每行一个名字')
+        self.csv_btn.config(text='Excel / CSV' if active else '从CSV导入')
+        if active:
+            self.pair_heading.pack(before=self.name_box, fill='x', padx=self.PAD_X, pady=2)
+            self.name_box.configure(wrap='none', tabs=('155p',), tabstyle='tabular')
+        else:
+            self.pair_heading.pack_forget()
+            self.name_box.configure(wrap='char', tabs=())
+        self._last_fail_names = []
+        self.rerun_btn.config(state='disabled')
+
+    def _paste_event(self, event):
+        if self._dual and not self._running:
+            try:
+                text = self.root.clipboard_get()
+                if '\n' in text or '\t' in text:
+                    self._show_pairs(dual_text.parse_text(text))
+                    return 'break'
+            except Exception as ex:
+                messagebox.showwarning('检查双文本名单', str(ex))
+                return 'break'
+
+    def _show_pairs(self, pairs):
+        self._set_names([f'{n}\t{role}' for n, role in pairs.items()])
+        self._log(f'已载入 {len(pairs)} 人，空身份 {sum(not v for v in pairs.values())} 条')
+
+    def _load_pairs(self, auto_preview):
+        path = filedialog.askopenfilename(title='导入双文本名单',
+            filetypes=[('名单', '*.xlsx *.csv *.txt *.tsv'), ('所有', '*.*')])
+        if not path:
+            return
+        try:
+            pairs = dual_text.load_pairs(path)
+            self._show_pairs(pairs)
+            self._fill_title_from_path(path)
+            if auto_preview:
+                self._run_match_preview_async()
+        except Exception as ex:
+            messagebox.showwarning('检查双文本名单', str(ex))
+
+    def _pick_tracks(self, image):
+        # worker 等待主线程完成两次标记，截图只保留在内存里。
+        ready, result = threading.Event(), []
+        def show():
+            try:
+                result.extend(dual_text.pick_tracks(self.root, image))
+            except Exception as ex:
+                self._log(f'轨道定位异常：{ex}')
+            finally:
+                ready.set()
+        self.root.after(0, show)
+        ready.wait()
+        return result
+
     def load_csv(self, auto_preview=True):
+        if self._dual:
+            return self._load_pairs(auto_preview)
         path = filedialog.askopenfilename(title='选择CSV', filetypes=[('CSV','*.csv'),('所有','*.*')])
         if not path: return
         try:
@@ -2083,6 +2300,8 @@ class App:
             messagebox.showerror('导入失败', str(ex))
 
     def load_txt(self, auto_preview=True):
+        if self._dual:
+            return self._load_pairs(auto_preview)
         path = filedialog.askopenfilename(title='选择TXT', filetypes=[('TXT','*.txt'),('所有','*.*')])
         if not path: return
         try:
@@ -2121,6 +2340,12 @@ class App:
             pass
 
     def paste_names(self):
+        if self._dual:
+            try:
+                self._show_pairs(dual_text.parse_text(self.root.clipboard_get()))
+            except Exception as ex:
+                messagebox.showwarning('检查双文本名单', str(ex))
+            return
         try:
             txt = self.root.clipboard_get()
             names = [s.strip() for s in txt.splitlines() if s.strip()]
@@ -2137,6 +2362,16 @@ class App:
         for n in names: self.name_box.insert('end', n + '\n')
 
     def _get_names(self):
+        self._pair_data = {}
+        if self._dual:
+            try:
+                text = self.name_box.get('1.0', 'end-1c')
+                if text.strip():
+                    self._pair_data = dual_text.parse_text(text)
+                return list(self._pair_data)
+            except Exception as ex:
+                messagebox.showwarning('检查双文本名单', str(ex))
+                return []
         txt = self.name_box.get('1.0', 'end')
         return [s.strip() for s in txt.splitlines() if s.strip()]
 
@@ -2161,6 +2396,7 @@ class App:
 
         def show():
             try:
+                self.root.deiconify()
                 holder['ans'] = self._conflict_dialog(conflicts)
             except Exception:
                 holder['ans'] = 'cancel'
@@ -2401,6 +2637,8 @@ class App:
 
     # ---- 控制
     def start(self):
+        if self._running:
+            return
         names = self._get_names()
         if not names:
             messagebox.showwarning('提示', '请先输入名字列表')
@@ -2427,6 +2665,8 @@ class App:
         self._running = True
         self.progress_text_var.set(f'预览中... (0/{len(names)})')
         self.time_var.set('')
+        self._preview_pairs = self._pair_data.copy()
+        self.mode_box.configure(state='disabled')
         # 用假 controller + dry_run, 在后台线程跑
         self._thread = threading.Thread(target=self._preview_worker,
                                         args=(names, project, outdir), daemon=True)
@@ -2436,7 +2676,7 @@ class App:
         try:
             # 干跑不需要真实剪映连接; 用空 controller
             runner = BatchRunner(None, outdir, log_cb=self._log,
-                                 progress_cb=self._on_progress, dry_run=True,
+                                 progress_cb=self._on_progress, dry_run=True, pairs=self._preview_pairs,
                                  transparent=self.transparent_var.get(),
                                  ffmpeg_path=self.ffmpeg_var.get().strip(),
                                  final_root=self.final_root_var.get(),
@@ -2457,8 +2697,19 @@ class App:
         """启动批量任务(供按钮与自动执行共用)。连接剪映放后台线程, 避免卡界面"""
         if not names:
             return
+        if self._running:
+            return
+        self._last_pairs = {n: self._pair_data[n] for n in names} if self._dual else {}
+        self._runner = None
+        self._cancel_requested = False
+        self.preview_btn.configure(state='disabled')
+        self.mode_box.configure(state='disabled')
+        if self._dual:
+            self._log('请在时间线截图依次标记 ① 姓名  ② 身份')
         # 每次开始批量前持久化当前设置
         self._save_all_settings()
+        if self._dual:
+            self.root.iconify()
         project = self.project_var.get().strip()
         self._log(f'输出目录: {outdir}' + (f' | 项目: {project}' if project else ''))
         self._log(f'共{len(names)}个: {", ".join(names)}')
@@ -2481,12 +2732,12 @@ class App:
         self._thread.start()
 
     def _run_worker(self, names, project=''):
+        results = None
         try:
             # 后台线程连接剪映(带超时, 避免UIA挂起)
             ctrl = connect_jianying_timeout(activate=True, timeout=6)
             if ctrl is None:
                 self._log('✘ 未连接剪映(超时)。请用顶部"启动剪映"按钮启动后再试。')
-                self.root.after(0, lambda: self._finish(None, names))
                 return
             self._runner = BatchRunner(ctrl, self._outdir,
                                        log_cb=self._log,
@@ -2499,9 +2750,11 @@ class App:
                                        final_move=self.final_move_var.get(),
                                        conflict_policy=self._conflict_policy(),
                                        conflict_cb=self._ask_conflict,
+                                       pairs=self._last_pairs, picker=self._pick_tracks,
                                        resume=self.resume_var.get(),
                                        export_dir=self.export_dir_var.get())
-            results = self._runner.run(names, project)
+            if not self._cancel_requested:
+                results = self._runner.run(names, project)
         except Exception as ex:
             self._log(f'致命错误: {ex}')
             results = None
@@ -2509,13 +2762,24 @@ class App:
             self.root.after(0, lambda: self._finish(results, names))
 
     def _finish(self, results, names):
+        self.mode_box.configure(state='readonly')
+        self.preview_btn.configure(state='normal')
+        if self._last_pairs:
+            self.root.deiconify()
+            self.root.lift()
+            if getattr(self._runner, 'restore_error', ''):
+                messagebox.showwarning('请检查剪映原文', self._runner.restore_error)
         self.start_btn.config(state='normal'); self.stop_btn.config(state='disabled')
         self._running = False
         if hasattr(self, 'pause_btn'):
             self.pause_btn.config(state='disabled', text='⏸ 暂停')
         # 判断是否完整跑完(非手动停止): 结果数==名字数
         completed = bool(results) and len(results) == len(names)
+        if self._last_pairs and results and not all(results.values()):
+            completed = False
         self.prog_var.set('完成' if completed else '已停止')
+        if not completed:
+            self.progress_text_var.set('任务已停止，请查看日志')
         if completed and getattr(self, '_start_time', None):
             used = time.time() - self._start_time
             self.time_var.set(f'总用时 {self._fmt_time(used)}')
@@ -2553,6 +2817,7 @@ class App:
         self.start_btn.config(state='normal')
         self.preview_btn.config(state='normal')
         self._running = False
+        self.mode_box.configure(state='readonly')
         self.prog_var.set('预览完成')
         if results and len(results) == len(names):
             self._play_beep('ok')
@@ -2569,6 +2834,10 @@ class App:
             return
         fails = list(self._last_fail_names)
         onscreen = self._get_names()
+        if self._last_pairs:
+            if not all(n in self._pair_data for n in fails):
+                messagebox.showwarning('检查重跑名单', '名单已更换，请直接开始新的批量。')
+                return
         self._log(f'↻ 重跑失败 {len(fails)} 个: {", ".join(fails)}')
         if set(fails) != set(onscreen):
             self._log(f'   (名字列表保持为原全量 {len(onscreen)} 个, 未被覆盖)')
@@ -2586,7 +2855,10 @@ class App:
             pass
 
     def _on_progress(self, idx, total, name, status):
-        self.pbar.config(value=idx)
+        if threading.current_thread() is not threading.main_thread():
+            self.root.after(0, self._on_progress, idx, total, name, status)
+            return
+        self.pbar.config(maximum=total, value=idx)
         pct = int(idx / total * 100) if total else 0
         # 高亮当前处理行 (在名字列表里)
         self._highlight_name(name, status)
@@ -2614,7 +2886,7 @@ class App:
             target = name.strip()
             content = self.name_box.get('1.0', 'end').split('\n')
             for i, line in enumerate(content):
-                if line.strip() == target:
+                if (line.split('\t', 1)[0] if self._dual else line).strip() == target:
                     start = f'{i+1}.0'
                     end = f'{i+1}.end'
                     tag = 'hl_run' if status == 'running' else ('hl_ok' if status == 'ok' else 'hl_fail')
@@ -2634,6 +2906,9 @@ class App:
         return f'{m:02d}:{s:02d}'
 
     def stop(self):
+        self._cancel_requested = True
+        if self._last_pairs and self._runner:
+            self.root.iconify()
         if self._runner: self._runner.stop()
         self.prog_var.set('正在停止...')
 
@@ -2648,6 +2923,8 @@ class App:
             self.prog_var.set('已暂停 (按空格/Ctrl+P 继续)')
             self._log('⏸ 已暂停')
         else:
+            if self._last_pairs:
+                self.root.iconify()
             runner.resume()
             self.pause_btn.config(text='⏸ 暂停')
             self.prog_var.set('继续中...')
@@ -2752,7 +3029,7 @@ class App:
                         self.prog_var.set('自动执行取消: 无名字')
                     else:
                         self._log('→ 检测到自动执行勾选, 开始批量任务...')
-                        self._start_run(names, self.outdir_var.get().strip() or DEFAULT_OUTDIR)
+                        self.root.after(0, self._start_run, names, self.outdir_var.get().strip() or DEFAULT_OUTDIR)
             else:
                 self._log(f'✘ 打开草稿[{draft}]或选字幕条失败')
                 self.prog_var.set('打开草稿失败')
@@ -2935,12 +3212,19 @@ def main():
         pass
     # 关窗前记下窗口尺寸, 下次启动恢复
     try:
-        root.protocol('WM_DELETE_WINDOW', lambda: (app._save_window_size(), root.destroy()))
+        def close_app():
+            if app._running and app._last_pairs:
+                app.stop()
+                app._log('等待当前任务结束并恢复原文，完成后可关闭窗口。')
+                return
+            app._save_window_size()
+            root.destroy()
+        root.protocol('WM_DELETE_WINDOW', close_app)
     except Exception:
         pass
     # 启动检测(非阻塞): 检测剪映是否可连
     startup_check(root, app)
-    app._log("就绪：请在剪映中保持已选中的字幕条")
+    app._log("双文本：开始后标记两条轨道" if app._dual else "单文本：请先在剪映中选中字幕条")
     app._log(f"设置文件：{SETTINGS_FILE}")
     root.mainloop()
 

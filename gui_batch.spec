@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# 海外人名条批量生成 · v2.0.0 · onefile 单文件打包配置
+# 海外人名条批量生成 · v2.1.0 · onefile 单文件打包配置
 #
 # 打包时必须处理的一个坑(不处理会表现为「能启动剪映, 但检测一直未连接 / 批量替换失效」):
 #   uiautomation 的 COM 调用链依赖 comtypes 的子模块(尤其 comtypes.stream),
@@ -77,7 +77,7 @@ a = Analysis(
     hookspath=[],
     runtime_hooks=[],
     # 排除 win32com/pywin32: 一旦被带进来, PyInstaller 的 win32com 钩子会因缺 pythoncom 崩
-    excludes=['numpy', 'pandas', 'matplotlib', 'PIL',
+    excludes=['numpy', 'pandas', 'matplotlib',
               'win32com', 'pythoncom', 'pywintypes'],
     noarchive=False,
 )
