@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageDraw, ImageTk
 import dual_text
+from ui_fonts import face, init_fonts, latin
 from output_plan import plan_for, media_stem
 import time
 import re
@@ -19,17 +20,12 @@ BORDER = '#323842'
 ACCENT = '#59E1BD'
 LIGHT = '#193F39'
 SOFT = '#272D36'
-FONT = 'Microsoft YaHei UI'
 ROW_COLORS = {'ok':'#193532','fail':'#432730','running':'#23364B'}
 ERROR = '#FF8597'
 
 
-def face(size=13, bold=False):
-    return (FONT, -size, 'bold' if bold else 'normal')
-
-
 def label(parent, text='', color=INK, size=13, bold=False, **kw):
-    return tk.Label(parent, text=text, font=face(size, bold), fg=color,
+    return tk.Label(parent, text=text, font=kw.pop('font', face(size, bold)), fg=color,
                     bg=kw.pop('bg', parent['bg']), bd=0, padx=0, pady=0, **kw)
 
 
@@ -196,6 +192,9 @@ class Studio:
     def _setup_theme(self, root):
         root.configure(bg=BG)
         dark_title(root)
+        init_fonts(root)
+        for pattern in ('*TEntry.font', '*TCombobox.font', '*TSpinbox.font', '*TCombobox*Listbox.font'):
+            root.option_add(pattern, face())
         root.option_add('*TCombobox*Listbox.background',SOFT)
         root.option_add('*TCombobox*Listbox.foreground',INK)
         root.option_add('*TCombobox*Listbox.selectBackground',LIGHT)
@@ -324,7 +323,7 @@ class Studio:
         inner = row(head,18,10)
         glyph(inner,'logo',size=32).pack(side='left')
         label(inner,'人名条工作台',size=18,bold=True).pack(side='left',padx=(11,9))
-        label(inner,'  LITE  ' if self.lite else '  3.1  ',MUTED,11,True,bg=SOFT).pack(side='left',ipady=2)
+        label(inner,'  LITE  ' if self.lite else '  3.1.1  ',MUTED,11,True,bg=SOFT,font=latin(12,True)).pack(side='left',ipady=2)
         for text, symbol, command in [('设置','tune',self.options),('全部日志','log',self.logs),
                                        ('剪映连接','video',lambda:self.options(0))]:
             b=button(inner,text,command,symbol=symbol)
@@ -411,7 +410,7 @@ class Studio:
         for part in (self.gutter,self.statuses,self.meta,self.actions):
             part.bind('<MouseWheel>',lambda e:self.name_box.yview_scroll(-int(e.delta/120),'units'))
         self.name_box=tk.Text(box,width=1,height=1,wrap='none',bg=PAPER,fg=INK,insertbackground=ACCENT,
-                              font=face(15),padx=0,pady=7,spacing1=5,spacing3=5,undo=True,
+                              font=latin(16),padx=0,pady=7,spacing1=5,spacing3=5,undo=True,
                               relief='flat',bd=0,highlightthickness=0,yscrollcommand=scroll,
                               selectbackground='#26544F',selectforeground=INK,tabstyle='tabular')
         self.name_box.pack(fill='both',expand=True)
@@ -571,9 +570,9 @@ class Studio:
         panel.grid(row=1,column=1,sticky='nsew',pady=(10,0))
         h=row(panel,15,(8,0))
         label(h,'批次进度',size=14,bold=True).pack(side='left')
-        self.count_label=label(h,'0 / 0',MUTED,12)
+        self.count_label=label(h,'0 / 0',MUTED,font=latin(14))
         self.count_label.pack(side='left',padx=10)
-        self.percent=label(h,'0%',ACCENT,19,True)
+        self.percent=label(h,'0%',ACCENT,font=latin(21,True))
         self.percent.pack(side='right')
         self.pbar=BatchMeter(panel)
         self.pbar.pack(fill='x',padx=15,pady=(7,8))
@@ -689,7 +688,7 @@ class Studio:
         for i,(title,n,color) in enumerate([('总计',len(names),INK),('模拟生成' if preview else '已生成',done,ACCENT),
                                             ('已跳过',skipped,'#99BCEB'),('未完成',len(missing),'#FC939B' if missing else INK)]):
             metrics.grid_columnconfigure(i,weight=1,uniform='m')
-            label(metrics,str(n),color,22,True).grid(row=0,column=i,pady=(9,1))
+            label(metrics,str(n),color,font=latin(23,True)).grid(row=0,column=i,pady=(9,1))
             label(metrics,title,MUTED,12).grid(row=1,column=i,pady=(0,11))
         notes=[]
         if missing:notes.append('未完成    '+'、'.join(missing[:3])+(' 等' if len(missing)>3 else ''))
@@ -745,7 +744,7 @@ class Studio:
         scroll.pack(side='right',fill='y')
         area.configure(yscrollcommand=scroll.set)
         area.pack(fill='both',expand=True)
-        area.tag_config('time',foreground='#8D99AC',font=('Consolas',-13))
+        area.tag_config('time',foreground='#8D99AC',font=latin(12))
         for key,color in [('异常','#FF8A96'),('完成',ACCENT),('提示','#F5C672'),('记录','#85B6FA')]:
             area.tag_config(key,foreground=color)
         return area
@@ -1029,7 +1028,7 @@ class Studio:
         fields=[]
         for title,value in ([('姓名',name),('身份（选填）',role)] if self._dual else [('上屏文字',name)]):
             label(top,title,MUTED).pack(anchor='w',padx=22,pady=(6,4))
-            entry=ttk.Entry(top,font=face(15))
+            entry=ttk.Entry(top,font=latin(16))
             entry.pack(fill='x',padx=22)
             entry.insert(0,value)
             fields.append(entry)
@@ -1226,7 +1225,7 @@ class Studio:
                     g.create_rectangle(10,y-7,24,y+7,outline=ACCENT if on else '#606D7C',fill=ACCENT if on else PAPER)
                     if on:g.create_line(13,y,16,y+3,22,y-4,width=2,fill=PAPER)
                 color={'ok':'#8795A7','fail':'#FF889C','running':'#95C8FF'}.get(self._row_status.get(i),MUTED)
-                g.create_text(51,y,anchor='e',text=f'{i:02}',fill=color,font=('Consolas',-13))
+                g.create_text(51,y,anchor='e',text=f'{i:02}',fill=color,font=latin(13))
                 title,fg={'ok':('已完成',ACCENT),'fail':('失败',ERROR),'running':('处理中','#FFBF62'),
                           'skip':('已跳过','#8EB6E5')}.get(status,('待处理',MUTED) if not self._selected or on else ('未选中','#78808D'))
                 if self._scenes:

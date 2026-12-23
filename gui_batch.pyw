@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import dual_text
 from studio import Studio, dark_title, PAPER, INK, BG, MUTED
+from ui_fonts import face
 from output_plan import plan_for, folder_name, media_stem
 from src.pyJianYingDraft.jianying_controller import JianyingController, AutomationError
 
@@ -1708,9 +1709,9 @@ class App(Studio):
         top.resizable(False, False)
         ans = {'v': 'cancel'}
         ttk.Label(top, text=f'最终目录里已有 {len(conflicts)} 个同名文件:',
-                  font=('Microsoft YaHei', 10, 'bold')).pack(anchor='w', padx=14, pady=(12, 4))
+                  font=face(14, True)).pack(anchor='w', padx=14, pady=(12, 4))
         box = tk.Text(top, height=min(8, max(3, len(conflicts))), width=48,
-                      font=('Microsoft YaHei UI', -13), bg=BG, fg=INK, relief='flat', padx=10,pady=8, bd=0)
+                      font=face(), bg=BG, fg=INK, relief='flat', padx=10,pady=8, bd=0)
         box.pack(padx=14)
         for _, d in conflicts[:80]:
             box.insert('end', os.path.basename(d) + '\n')
@@ -1801,7 +1802,7 @@ class App(Studio):
         top.grab_set()
         count = sum(n in done for n in names)
         ttk.Label(top, text=f'预计生成 {len(names)-count} 条   ·   跳过 {count} 条',
-                  font=('Microsoft YaHei UI', -18, 'bold')).pack(anchor='w', padx=20,pady=(20,10))
+                  font=face(18, True)).pack(anchor='w', padx=20,pady=(20,10))
         target = ('移入项目' if plan.move else '复制到项目') if plan.project else '仅输出'
         text = target+'   '+plan.destination
         if plan.project:

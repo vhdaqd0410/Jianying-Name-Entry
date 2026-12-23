@@ -8,6 +8,7 @@ import ctypes
 from ctypes import wintypes
 import tkinter as tk
 from tkinter import ttk
+from ui_fonts import face, latin
 
 NAME = ('英文名', '英文姓名', 'english name', 'english', 'en', '姓名', '名字', '人物姓名', 'name', '中文名')
 ROLE = ('英文身份', '英文称号', '身份', '人物身份', '称号', 'role', 'identity', 'title', 'description', '职位')
@@ -86,7 +87,7 @@ def pick_tracks(root, image):
     sw, sh = round(w*k), round(h*k)
     photo = ImageTk.PhotoImage(image.resize((sw, sh)))
     step = tk.StringVar(value='① 点击姓名文字条中部，避开白色播放头和片段边缘')
-    ttk.Label(win, textvariable=step, font=('Microsoft YaHei', 11, 'bold')).pack(anchor='w', padx=15, pady=12)
+    ttk.Label(win, textvariable=step, font=face(15, True)).pack(anchor='w', padx=15, pady=12)
     canvas = tk.Canvas(win, width=sw, height=sh, highlightthickness=0, cursor='crosshair')
     canvas.pack()
     canvas.create_image(0, 0, anchor='nw', image=photo)
@@ -105,7 +106,7 @@ def pick_tracks(root, image):
         points.append((x, y))
         canvas.create_oval(e.x-7, e.y-7, e.x+7, e.y+7, outline=color, width=3, tags='mark')
         canvas.create_text(e.x+22, e.y, text=str(len(points)), fill=color, tags='mark',
-                           font=('Microsoft YaHei', 11, 'bold'))
+                           font=latin(15, True))
         if len(points) == 1:
             step.set('② 点击身份文字条中部，避开白色播放头和片段边缘')
         else:
