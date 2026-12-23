@@ -13,8 +13,8 @@ from tkinter import ttk, filedialog, messagebox
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import dual_text
-from studio import Studio
-from output_plan import plan_for, folder_name
+from studio import Studio, dark_title, PAPER, INK, BG, MUTED
+from output_plan import plan_for, folder_name, media_stem
 from src.pyJianYingDraft.jianying_controller import JianyingController, AutomationError
 
 user32 = ctypes.windll.user32
@@ -405,7 +405,7 @@ class BatchRunner:
         self.final_move = bool(final_move)  # True=剪切(移动), False=复制留原件
         self.conflict_policy = conflict_policy or 'ask'   # 同名冲突: ask/overwrite/rename/skip
         self.conflict_cb = conflict_cb      # 询问回调(conflicts)->策略; 主线程弹窗
-        self.resume = bool(resume)      # 断点续跑: 已生成过的名字直接跳过, 不重复导出
+        self.resume_existing = bool(resume)      # 断点续跑: 已生成过的名字直接跳过, 不重复导出
         self.export_dir = (export_dir or '').strip()   # 剪映导出目录(可选; 空=自动按常见位置扫描)
         self._produced = []             # 本次运行产生的文件(仅这些会被投送)
         self._archive_sub = ''          # 项目归档子目录名(如 项目A_20260902), run 后更新
@@ -702,6 +702,7 @@ class BatchRunner:
         return True
 
     def target_path(self, name):
+        name = media_stem(name)
         target = os.path.join(self._outdir_actual, name + '.mp4')
         serial = 0
         while os.path.exists(target) or (self.transparent and os.path.exists(target[:-4] + '_透明.mov')):
@@ -713,7 +714,7 @@ class BatchRunner:
         ctrl_key(0x4D); time.sleep(T_AFTER_EXPORT_KEY)
         self._log('  已按Ctrl+M')
         key(0x0D); time.sleep(T_AFTER_ENTER)
-        self._log('  已按回车')
+        self._log('  已确认导出，等待剪映完成')
 
         # 等待导出完成并自动关闭 (minimize=False: 保持窗口在前台, 不最小化)
         try:
@@ -971,6 +972,7 @@ class BatchRunner:
             return False
 
     def _process_one_dry(self, name):
+        name = media_stem(name)
         issues = []
         # 输出路径检查
         target = os.path.join(self._outdir_actual, name + '.mp4')
@@ -1014,6 +1016,12 @@ class BatchRunner:
         except FileNotFoundError:
             pass
         return found
+
+    def completed_names(self, names):
+        if self.pairs:
+            return self._matched_pairs()
+        existing = self._produced_names()
+        return {n for n in names if media_stem(n) in existing}
 
     def _produced_names(self):
         """断点续跑: 扫输出目录与最终目录, 收集已经出过的成片名(不含扩展名)。
@@ -1064,9 +1072,10 @@ class BatchRunner:
         # 断点续跑: 先盘点已经出过的名字, 这些本次直接跳过
         self._done_names = set()
         self._skipped = []
-        if self.resume and not self.dry_run:
-            self._done_names = self._matched_pairs() if self.pairs else self._produced_names()
+        if self.resume_existing and not self.dry_run:
+            self._done_names = self.completed_names(names)
             hit = [n for n in names if n in self._done_names]
+            self._skipped = hit
             if hit:
                 self._log(f'\n[断点续跑] 已有 {len(hit)}/{len(names)} 条成片, 将跳过: ' +
                           ', '.join(hit[:10]) + ('...' if len(hit) > 10 else ''))
@@ -1198,6 +1207,7 @@ class App(Studio):
         root.title('海外人名条工作台' + (' · 精简版' if LITE else ''))
         # 窗口图标(仅界面版; exe自带图标)
         try:
+            root.iconbitmap(default=resource_path('icon.ico'))
             root.iconbitmap(resource_path('icon.ico'))
         except Exception:
             pass
@@ -1692,13 +1702,15 @@ class App(Studio):
         """主线程上的同名冲突对话框(四个选项)"""
         top = tk.Toplevel(self.root)
         top.title('最终目录有同名文件')
+        top.configure(bg=PAPER)
+        dark_title(top)
         top.transient(self.root)
         top.resizable(False, False)
         ans = {'v': 'cancel'}
         ttk.Label(top, text=f'最终目录里已有 {len(conflicts)} 个同名文件:',
                   font=('Microsoft YaHei', 10, 'bold')).pack(anchor='w', padx=14, pady=(12, 4))
         box = tk.Text(top, height=min(8, max(3, len(conflicts))), width=48,
-                      font=('Consolas', 9), relief='solid', bd=1)
+                      font=('Microsoft YaHei UI', -13), bg=BG, fg=INK, relief='flat', padx=10,pady=8, bd=0)
         box.pack(padx=14)
         for _, d in conflicts[:80]:
             box.insert('end', os.path.basename(d) + '\n')
@@ -1776,12 +1788,14 @@ class App(Studio):
         runner.dry_run = True
         runner._final_dir = plan.destination if plan.project else ''
         done = set()
-        if runner.resume:
-            done = runner._matched_pairs() if runner.pairs else runner._produced_names()
+        if runner.resume_existing:
+            done = runner.completed_names(names)
         top = tk.Toplevel(self.root)
         top.title('输出预览')
+        top.minsize(650,375)
         top.transient(self.root)
-        top.configure(bg='white')
+        top.configure(bg=PAPER)
+        dark_title(top)
         top.geometry('690x480+%d+%d' % (max(0,self.root.winfo_rootx()+(self.root.winfo_width()-690)//2),
                                          max(0,self.root.winfo_rooty()+36)))
         top.grab_set()
@@ -1795,22 +1809,27 @@ class App(Studio):
         ttk.Label(top, text=text,wraplength=640,justify='left').pack(anchor='w',padx=20,pady=(0,12))
         area=ttk.Frame(top)
         area.pack(fill='both',expand=True,padx=20)
-        grid=ttk.Treeview(area,columns=('status','name','role'),show='headings',selectmode='browse')
+        grid=ttk.Treeview(area,columns=('status','name','role'),height=3,show='headings',selectmode='browse')
+        grid.tag_configure('skip',foreground=MUTED)
+        grid.tag_configure('run',foreground=INK)
+        grid.tag_configure('notice',foreground='#F5C672')
         bar=ttk.Scrollbar(area,command=grid.yview)
         grid.configure(yscrollcommand=bar.set)
         bar.pack(side='right',fill='y')
-        for key,title,width in [('status','处理',115),('name','输出文件',240),('role','身份',270)]:
-            grid.heading(key,text=title)
+        for key,title,width in [('status','处理',115),('name','输出文件',240),('role','身份' if self._dual else '上屏文字',270)]:
+            grid.heading(key,text=title,anchor='w')
             grid.column(key,width=width)
         grid.pack(fill='both',expand=True)
         for name in names:
             path=runner.target_path(name)
             collision=plan.project and os.path.exists(os.path.join(plan.destination,os.path.basename(path)))
             action='跳过' if name in done else ('同名'+self.conflict_var.get() if collision else '生成')
-            grid.insert('', 'end', values=(action, name+'.mp4' if name in done else os.path.basename(path),
-                                          self._pair_data.get(name,'') or '—'))
-        ttk.Label(top,text='仅预览，不操作剪映。实际文件名以导出时目录内容为准。').pack(anchor='w', padx=20,pady=12)
-        ttk.Button(top,text='返回名单',command=top.destroy).pack(anchor='e',padx=20,pady=(0,15))
+            grid.insert('', 'end', tags=('skip' if name in done else 'notice' if collision or name!=media_stem(name) else 'run',), values=(action, media_stem(name)+'.mp4' if name in done else os.path.basename(path),
+                                          (self._pair_data.get(name,'') or '—') if self._dual else name))
+        tail=ttk.Frame(top)
+        tail.pack(side='bottom',before=area,fill='x',padx=20,pady=14)
+        ttk.Label(tail,text='黄色行表示文件名有调整或归档时存在同名文件。',foreground=MUTED).pack(side='left')
+        ttk.Button(tail,text='返回名单',style='Soft.TButton',padding=(20,8),command=top.destroy).pack(side='right')
         top.bind('<Escape>',lambda e:top.destroy())
 
     def _make_runner(self, plan, pairs):
@@ -1855,12 +1874,15 @@ class App(Studio):
         if hasattr(self, 'rerun_btn'):
             self.rerun_btn.config(state='disabled')
         if hasattr(self, 'pause_btn'):
-            self.pause_btn.config(state='normal', text='⏸ 暂停')
+            self.pause_btn.config(state='normal', text='暂停')
         self._running = True
-        self.pbar.config(maximum=len(names), value=0)
+        self._paint_gutter()
         self.prog_var.set('启动中...')
         self._start_time = time.time()
         self._total = len(names)
+        self._reset_progress()
+        self.progress_view()
+        self._clock()
         self.progress_text_var.set(f'准备中... (0/{len(names)})')
         self.time_var.set('')
         self._outdir = outdir
@@ -1893,7 +1915,7 @@ class App(Studio):
         self.start_btn.config(state='normal'); self.stop_btn.config(state='disabled')
         self._running = False
         if hasattr(self, 'pause_btn'):
-            self.pause_btn.config(state='disabled', text='⏸ 暂停')
+            self.pause_btn.config(state='disabled', text='暂停')
         # 只有所有条目成功或有效跳过才算完成
         completed = bool(results) and len(results) == len(names)
         if results and not all(results.values()):
@@ -1917,6 +1939,7 @@ class App(Studio):
         elif completed:
             self.rerun_btn.config(state='disabled')
             self._play_beep('ok')
+        self.progress_view(results=results, names=names)
         self._finish_scope()
         if not results:
             self.progress_text_var.set('未启动，请查看运行日志')
@@ -1933,21 +1956,36 @@ class App(Studio):
                 if self._runner._produced and self._runner._final_delivered < len(self._runner._produced):
                     summary += '，请查看日志'
             self.progress_text_var.set(summary)
-        # 只打开实际写入的位置
-        if completed and self.open_dir_var.get():
-            runner = self._runner
+        # 先取得本批落盘结果。不要使用已复位的界面目录或上次匹配建议。
+        target = other = ''
+        copied = opened = False
+        runner = self._runner
+        generated = sum(bool(v) for v in (results or {}).values()) - len(getattr(runner,'_skipped',()))
+        if generated > 0 or getattr(runner,'_produced',()):
             final_dir = getattr(runner, '_final_dir', '') if runner else ''
             delivered = bool(getattr(runner, '_final_delivered', 0)) if runner else False
             outdir = (getattr(runner, '_outdir_actual', '') if runner else '') or self.outdir_var.get().strip() or DEFAULT_OUTDIR
             # 投送成功且最终目录存在 -> 打开最终位置; 否则打开输出目录
             target = final_dir if (delivered and final_dir and os.path.isdir(final_dir)) else outdir
             label = '最终位置' if target == final_dir else '输出目录'
-            if os.path.isdir(target):
+            if target == final_dir and len(getattr(runner,'_produced',())) > runner._final_delivered:
+                other = outdir
+            if not os.path.isdir(target):
+                target = ''
+            if target and self.open_dir_var.get():
+                try:
+                    self.root.clipboard_clear()
+                    self.root.clipboard_append(target)
+                    copied = True
+                except tk.TclError as ex:
+                    self._log(f'复制路径失败: {ex}')
                 try:
                     os.startfile(target)
-                    self._log(f'📁 已打开{label}: {target}')
-                except Exception as ex:
+                    opened = True
+                    self._log(f'已打开{label}: {target}')
+                except OSError as ex:
                     self._log(f'打开目录失败: {ex}')
+        self._result_window(results,names,target,other,copied,opened)
 
 
     def rerun_failed(self):
@@ -1988,10 +2026,11 @@ class App(Studio):
         if threading.current_thread() is not threading.main_thread():
             self.root.after(0, self._on_progress, idx, total, name, status)
             return
-        self.pbar.config(maximum=total, value=idx)
-        pct = int(idx / total * 100) if total else 0
+        completed = idx - int(status == 'running')
+        pct = int(completed / total * 100) if total else 0
         # 高亮当前处理行 (在名字列表里)
         self._highlight_name(name, status)
+        self.progress_view(name,status,batch_size=total+len(getattr(self._runner,'_skipped',())))
         # 进度文字(醒目)
         if status == 'running':
             self.progress_text_var.set(f'▌处理中 {name}  ({idx}/{total} · {pct}%)')
@@ -2007,22 +2046,20 @@ class App(Studio):
             self.time_var.set(f'已用 {self._fmt_time(used)} · 预计剩余 {self._fmt_time(eta)}')
 
     def _highlight_name(self, name, status):
-        """在名字列表里实时高亮当前处理的名字 (运行中=黄底, 成功=绿, 失败=红)"""
+        """左侧标记、整行底色与状态列共享本批结果。"""
         try:
             self.name_box.tag_remove('hl_run', '1.0', 'end')
-            self.name_box.tag_remove('hl_ok', '1.0', 'end')
-            self.name_box.tag_remove('hl_fail', '1.0', 'end')
             # 在文本里找该名字所在行(每行一个名字, 去空白)
             target = name.strip()
             content = self.name_box.get('1.0', 'end').split('\n')
             for i, line in enumerate(content):
+                if self._selected and i+1 not in self._selected:continue
                 if (line.split('\t', 1)[0] if self._dual else line).strip() == target:
                     start = f'{i+1}.0'
-                    end = f'{i+1}.end'
-                    tag = 'hl_run' if status == 'running' else ('hl_ok' if status == 'ok' else 'hl_fail')
-                    self._row_status[i+1] = status
+                    self._mark_row(i+1,status)
+                    if status=='ok':
+                        self._last_tick=(i+1,time.monotonic())
                     self._paint_gutter()
-                    self.name_box.tag_add(tag, start, end)
                     self.name_box.see(start)
                     break
         except Exception:
@@ -2049,18 +2086,19 @@ class App(Studio):
         runner = self._runner
         if not runner or getattr(self, '_running', False) is False:
             return
-        if runner.is_paused:
+        if not runner.is_paused:
             runner.pause()
-            self.pause_btn.config(text='▶ 继续')
+            self.pause_btn.config(text='继续')
             self.prog_var.set('已暂停 (按空格/Ctrl+P 继续)')
-            self._log('⏸ 已暂停')
+            self._log('已请求暂停，当前条完成后等待继续。')
         else:
             if self._last_pairs:
                 self.root.iconify()
             runner.resume()
-            self.pause_btn.config(text='⏸ 暂停')
+            self._animate_status()
+            self.pause_btn.config(text='暂停')
             self.prog_var.set('继续中...')
-            self._log('▶ 已继续')
+            self._log('已继续处理。')
 
     def _focus_is_text(self):
         """当前焦点是否在文本输入类控件上(名字框/输入框/下拉框)。
@@ -2248,10 +2286,7 @@ class App(Studio):
             # 这条日志排队期间用户点了“清空” -> 丢弃, 不再补写回去
             if serial != self._log_epoch():
                 return
-            self.log_box.config(state='normal')
-            self.log_box.insert('end', msg + '\n')
-            self.log_box.see('end')
-            self.log_box.config(state='disabled')
+            self.add_event(msg)
         try: self.root.after(0, do)
         except Exception: pass
 
@@ -2261,7 +2296,7 @@ class App(Studio):
 
     def _log_text(self):
         try:
-            return self.log_box.get('1.0', 'end').rstrip('\n')
+            return '\n'.join(r[2] for r in self._records)
         except Exception:
             return ''
 
@@ -2303,6 +2338,11 @@ class App(Studio):
         _log 走 after 排队写入, 所以清空时必须把“清空前排队的那些行”一并丢弃,
         否则刚清完、界面一刷新旧行又冒出来。用序号(serial)标识清空点。"""
         self._log_serial = self._log_epoch() + 1
+        self._records.clear()
+        self.log_count.configure(text='')
+        self.brief.configure(state='normal')
+        self.brief.delete('1.0','end')
+        self.brief.configure(state='disabled')
         try:
             self.log_box.config(state='normal')
             self.log_box.delete('1.0', 'end')
@@ -2334,7 +2374,7 @@ def main():
     app = App(root)
     app._dpi_awareness = _aware
     try:
-        app._log(f'DPI 感知: {_aware} · 缩放 {get_dpi_scale(root):.2f}x')
+        app._log('工作台已就绪')
     except Exception:
         pass
     # 关窗前记下窗口尺寸, 下次启动恢复
@@ -2352,7 +2392,7 @@ def main():
     # 启动检测(非阻塞): 检测剪映是否可连
     startup_check(root, app)
     app._log("双文本：开始后标记两条轨道" if app._dual else "单文本：请先在剪映中选中字幕条")
-    app._log(f"设置文件：{SETTINGS_FILE}")
+
     root.mainloop()
 
 if __name__ == '__main__':

@@ -7,17 +7,21 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageDraw, ImageTk
 import dual_text
-from output_plan import plan_for, folder_name
+from output_plan import plan_for, media_stem
+import time
+import re
 
-BG = '#F2F4F9'
-PAPER = '#FFFFFF'
-INK = '#19213A'
-MUTED = '#64718A'
-BORDER = '#E0E5EF'
-ACCENT = '#5745D8'
-LIGHT = '#EFEDFF'
-SOFT = '#F6F7FB'
+BG = '#111418'
+PAPER = '#1C2026'
+INK = '#F0F3F6'
+MUTED = '#A2ADBC'
+BORDER = '#323842'
+ACCENT = '#59E1BD'
+LIGHT = '#193F39'
+SOFT = '#272D36'
 FONT = 'Microsoft YaHei UI'
+ROW_COLORS = {'ok':'#193532','fail':'#432730','running':'#23364B'}
+ERROR = '#FF8597'
 
 
 def face(size=13, bold=False):
@@ -51,11 +55,19 @@ def icon(widget, kind, color, size=18):
     def box(x,y,x1,y1,r=2):
         d.rounded_rectangle(coords(x,y,x1,y1),radius=r*scale,outline=color,width=7)
     if kind == 'logo':
-        d.rounded_rectangle(coords(0,0,24,24),radius=7*scale,fill=ACCENT)
-        d.rounded_rectangle(coords(4,6,20,9),radius=5,fill='#FFFFFF')
-        d.rounded_rectangle(coords(4,11,15,14),radius=5,fill='#C2BBFF')
-        d.rounded_rectangle(coords(4,16,11,19),radius=5,fill='#958AFF')
-        d.polygon(coords(17,12,21,15,17,18),fill='white')
+        with Image.open(os.path.join(os.path.dirname(__file__),'icon.ico')) as asset:
+            if (size,size) in asset.ico.sizes():
+                return ImageTk.PhotoImage(asset.ico.getimage((size,size)), master=widget)
+            im=asset.convert('RGBA')
+    elif kind == 'edit':
+        stroke(4,16,16,4,20,8,8,20,3,21,4,16)
+        stroke(13,7,17,11)
+    elif kind == 'remove':
+        stroke(3,6,21,6)
+        stroke(6,6,7,21,17,21,18,6)
+        stroke(9,6,9,3,15,3,15,6)
+        stroke(10,10,10,17)
+        stroke(14,10,14,17)
     elif kind == 'folder':
         stroke(2,10,22,10,20,20,3,20,2,5,9,5,11,7,20,7,20,10)
     elif kind == 'layers':
@@ -121,7 +133,7 @@ def check(parent, text, var):
         im = Image.new('RGBA',(80,80))
         d = ImageDraw.Draw(im)
         d.rounded_rectangle((4,4,75,75),radius=17,fill=ACCENT if on else PAPER,
-                            outline=ACCENT if on else '#B6C0D3',width=6)
+                            outline=ACCENT if on else '#65707D',width=6)
         if on:
             d.line([(21,39),(34,52),(59,26)],fill=PAPER,width=9,joint='curve')
         pics.append(ImageTk.PhotoImage(im.resize((18,18), Image.Resampling.LANCZOS),master=w))
@@ -130,28 +142,111 @@ def check(parent, text, var):
     return w
 
 
+def dark_title(window):
+    if os.name!='nt':return
+    import ctypes
+    def apply():
+        try:
+            handle=ctypes.c_void_p(window.winfo_id())
+            api=ctypes.windll.user32
+            api.GetParent.restype=ctypes.c_void_p
+            hwnd=ctypes.c_void_p(api.GetParent(handle))
+            value=ctypes.c_int(1)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd,20,ctypes.byref(value),4)
+        except (AttributeError, OSError, tk.TclError):pass
+    window.after_idle(apply)
+
+
+class BatchMeter(tk.Canvas):
+    """Use a real pixel track, independent of native ttk theme and thumb padding."""
+    def __init__(self,parent):
+        super().__init__(parent,width=1,height=12,bg=PAPER,highlightthickness=0,bd=0)
+        self.fraction=self.goal=0
+        self._job=None
+        self.bind('<Configure>',lambda e:self.paint())
+
+    def set(self,done,total,animate=True):
+        goal=max(0,min(1,done/max(1,total)))
+        if animate and goal==self.goal:return
+        if self._job:
+            self.after_cancel(self._job)
+            self._job=None
+        self.goal=goal
+        start=self.fraction
+        stamp=time.monotonic()
+        def frame():
+            t=min(1,(time.monotonic()-stamp)/.32) if animate else 1
+            self.fraction=start+(goal-start)*(1-(1-t)**3)
+            self.paint()
+            self._job=self.after(16,frame) if t<1 else None
+        frame()
+
+    def paint(self):
+        w=self.winfo_width()
+        if w<12:return
+        self.delete('all')
+        self.create_line(5,6,w-5,6,width=10,fill='#394554',capstyle='round')
+        if self.fraction>0:
+            x=5+max(1,(w-10)*self.fraction)
+            self.create_line(5,6,x,6,width=10,fill=ACCENT,capstyle='round',tags='fill')
+            if self.fraction<1:self.create_oval(x-3,3,x+3,9,fill='#DAFFF5',outline='')
+
+
 class Studio:
     def _setup_theme(self, root):
         root.configure(bg=BG)
+        dark_title(root)
+        root.option_add('*TCombobox*Listbox.background',SOFT)
+        root.option_add('*TCombobox*Listbox.foreground',INK)
+        root.option_add('*TCombobox*Listbox.selectBackground',LIGHT)
+        root.option_add('*TCombobox*Listbox.selectForeground',ACCENT)
         style = ttk.Style(root)
         style.theme_use('clam')
         style.configure('.', font=face(), foreground=INK, background=PAPER)
-        style.configure('TEntry', fieldbackground=PAPER, padding=6, bordercolor=BORDER,
-                        lightcolor=PAPER, darkcolor=PAPER)
+        style.configure('TEntry', fieldbackground=BG, padding=9, bordercolor=BORDER,insertcolor=ACCENT,
+                        lightcolor=BG, darkcolor=BG)
+        style.map('TEntry',bordercolor=[('focus',ACCENT)])
+        style.layout('Treeview',[('Treeview.treearea',{'sticky':'nswe'})])
+        style.configure('Treeview',background=BG,fieldbackground=BG,rowheight=32,relief='flat',borderwidth=0)
+        style.configure('Treeview.Heading',background=SOFT,foreground=MUTED,padding=7,relief='flat')
+        style.map('Treeview',background=[('selected',LIGHT)],foreground=[('selected',ACCENT)])
+        style.configure('TButton',padding=(14,8),background=SOFT,borderwidth=0)
+        style.map('TButton',background=[('active',LIGHT)])
+        style.configure('TCombobox',fieldbackground=BG,background=SOFT,arrowcolor=MUTED,
+                        insertcolor=ACCENT,lightcolor=BORDER,darkcolor=BORDER)
         style.configure('TCombobox', padding=5, arrowsize=12, bordercolor=BORDER)
-        style.map('TCombobox', fieldbackground=[('readonly', PAPER)], foreground=[('readonly',INK)])
-        style.configure('Horizontal.TProgressbar', troughcolor='#EBEDF5', background=ACCENT,
-                        borderwidth=0, lightcolor=ACCENT, darkcolor=ACCENT, thickness=4)
-        style.configure('Vertical.TScrollbar', width=10, arrowsize=10, troughcolor=PAPER, background=BORDER)
+        style.map('TCombobox', fieldbackground=[('readonly', BG)], foreground=[('readonly',INK)])
+        style.configure('Horizontal.TProgressbar', troughcolor='#333D46', background=ACCENT,
+                        borderwidth=0, lightcolor=ACCENT, darkcolor=ACCENT, thickness=6)
+        style.layout('Horizontal.TProgressbar',[('Horizontal.Progressbar.trough',{'sticky':'nswe','children':[
+            ('Horizontal.Progressbar.pbar',{'side':'left','sticky':'ns'})]})])
+        style.configure('Horizontal.TProgressbar',bordercolor='#333D46',troughrelief='flat',relief='flat',arrowsize=6)
+        style.configure('Vertical.TScrollbar', width=8, arrowsize=8, troughcolor=PAPER, background=BORDER,
+                        borderwidth=0,arrowcolor=MUTED,lightcolor=BORDER,darkcolor=BORDER,bordercolor=PAPER,relief='flat')
+        style.layout('Vertical.TScrollbar',[('Vertical.Scrollbar.trough',{'sticky':'ns','children':[
+            ('Vertical.Scrollbar.thumb',{'sticky':'nswe','expand':True})]})])
+        style.map('Vertical.TScrollbar',background=[('active','#50606B')])
+        self._tiles=[]
         for key, bg, fg, hover, bold in (
-                ('Flat', PAPER, INK, SOFT, False), ('Primary', ACCENT, PAPER, '#4934C4', True),
-                ('Soft', LIGHT, ACCENT, '#E3DFFF', True), ('Link', PAPER, ACCENT, LIGHT, True),
-                ('Plain', SOFT, MUTED, '#E9EDF5', False), ('Danger', '#FFEDEF','#BC3143','#FFDDE1',True)):
+                ('Flat', PAPER, INK, SOFT, False), ('Primary', ACCENT, '#0E2722', '#86F0CF', True),
+                ('Soft', LIGHT, ACCENT, '#23574D', True), ('Link', PAPER, ACCENT, LIGHT, True),
+                ('Plain', SOFT, MUTED, '#373E48', False), ('Danger', '#4B2631','#FF97A6','#633340',True)):
             name = key+'.TButton'
-            style.layout(name, [('Button.padding', {'sticky':'nswe','children':[('Button.label',{'sticky':'nswe'})]})])
-            style.configure(name, background=bg, foreground=fg, font=face(14 if key=='Primary' else 13,bold),
+            def tile(fill):
+                image=Image.new('RGBA',(64,64))
+                ImageDraw.Draw(image).rounded_rectangle((0,0,63,63),radius=22,fill=fill)
+                pic=ImageTk.PhotoImage(image.resize((16,16), Image.Resampling.LANCZOS),master=root)
+                self._tiles.append(pic)
+                return pic
+            element=key+'.surface'
+            if element not in style.element_names():
+                style.element_create(element,'image',tile(bg),('disabled',tile(SOFT)),('active',tile(hover)),
+                                     border=7,padding=0,sticky='nsew')
+            style.layout(name,[(element,{'sticky':'nswe','children':[
+                ('Button.padding',{'sticky':'nswe','children':[('Button.label',{'sticky':'nswe'})]})]})])
+            style.configure(name, background=PAPER, foreground=fg, font=face(14 if key=='Primary' else 13,bold),
                             anchor='center',borderwidth=0)
-            style.map(name,background=[('disabled', SOFT),('active',hover)],foreground=[('disabled','#9EA8BD')])
+            style.map(name,foreground=[('disabled','#8290A3')])
         style.configure('TNotebook',background=BG, borderwidth=0)
         style.configure('TNotebook.Tab',padding=(18,10),font=face(13,True))
         style.map('TNotebook.Tab',background=[('selected',PAPER)],foreground=[('selected',ACCENT)])
@@ -159,13 +254,14 @@ class Studio:
         self._header()
         self._footer()
         body = tk.Frame(root,bg=BG)
-        body.pack(fill='both',expand=True,padx=22,pady=18)
+        body.pack(fill='both',expand=True,padx=16,pady=12)
+        self._monitor(body)
         body.grid_columnconfigure(0,weight=1)
-        body.grid_columnconfigure(1,minsize=324)
+        body.grid_columnconfigure(1,minsize=338)
         body.grid_rowconfigure(0,weight=1)
         left = self.card(body)
-        left.grid(row=0,column=0,sticky='nsew',padx=(0,16))
-        side = tk.Frame(body,bg=BG,width=324)
+        left.grid(row=0,column=0,sticky='nsew',padx=(0,12))
+        side = tk.Frame(body,bg=BG,width=338)
         side.grid(row=0,column=1,sticky='nsew')
         side.grid_propagate(False)
         side.grid_columnconfigure(0,weight=1)
@@ -200,8 +296,14 @@ class Studio:
         self._source = self._active_project = self._candidate = self._reason = ''
         self._approved_text = ''
         self._indices = set()
+        self._scenes = set()
+        self._episodes={}
         self._selected = set()
         self._row_status = {}
+        self._undo_queue=None
+        self._hover_action=None
+        self._last_tick=None
+        self._line_fx=None
         self._mutable = []
         self._snapshot = ''
         self._current_plan = None
@@ -219,12 +321,12 @@ class Studio:
     def _header(self):
         head = tk.Frame(self.root,bg=PAPER)
         head.pack(fill='x')
-        inner = row(head,22,14)
-        glyph(inner,'logo',size=36).pack(side='left')
-        label(inner,'人名条工作台',size=20,bold=True).pack(side='left',padx=(11,9))
-        label(inner,'  LITE  ' if self.lite else '  V3.0  ',ACCENT,11,True,bg=LIGHT).pack(side='left',ipady=2)
-        for text, symbol, command in [('设置','tune',self.options),('运行日志','log',self.logs),
-                                       ('剪映','video',lambda:self.options(0))]:
+        inner = row(head,18,10)
+        glyph(inner,'logo',size=32).pack(side='left')
+        label(inner,'人名条工作台',size=18,bold=True).pack(side='left',padx=(11,9))
+        label(inner,'  LITE  ' if self.lite else '  3.1  ',MUTED,11,True,bg=SOFT).pack(side='left',ipady=2)
+        for text, symbol, command in [('设置','tune',self.options),('全部日志','log',self.logs),
+                                       ('剪映连接','video',lambda:self.options(0))]:
             b=button(inner,text,command,symbol=symbol)
             b.pack(side='right',padx=2)
             if symbol!='log':
@@ -237,10 +339,12 @@ class Studio:
         line(head)
 
     def _editor(self, parent):
-        top = row(parent,18,(17,14))
-        label(top,'人物名单',size=17,bold=True).pack(side='left')
+        top = row(parent,15,(10,7))
+        label(top,'制作队列',size=16,bold=True).pack(side='left')
         self.counter = label(top,'0 人',MUTED,12)
         self.counter.pack(side='left',padx=9)
+        self.undo_btn=button(top,'撤销删除',self.undo_delete,'link',pad=8)
+        self._mutable.append(self.undo_btn)
         self.mode_box=tk.Frame(top,bg=SOFT,padx=3,pady=3)
         self.mode_box.pack(side='right')
         self.mode_buttons=[]
@@ -250,27 +354,40 @@ class Studio:
             b.pack(side='left')
             self.mode_buttons.append(b)
             self._mutable.append(b)
-        tools=row(parent,18,(0,13))
+        tools=row(parent,15,(0,8))
         for text,command,style,symbol in [('导入名单',self.import_file,'soft','load'),
                                           ('粘贴',self.paste_names,'plain','paste'),
                                           ('清空',self.clear_names,'flat',None)]:
             b=button(tools,text,command,style,symbol)
             b.pack(side='left',padx=(0,6))
             self._mutable.append(b)
-        self.select_all=button(tools,'全选',self._toggle_all,'link')
+        self.kind_bar=tk.Frame(tools,bg=PAPER)
+        self.kinds=[]
+        for scene in (False,True):
+            b=button(self.kind_bar,'',lambda flag=scene:self.select_kind(flag),'plain',pad=7)
+            b.pack(side='left',padx=(0,5))
+            self._mutable.append(b)
+            self.kinds.append(b)
+        self.select_all=button(tools,'全选',self._toggle_all,'link',pad=5)
         self.select_all.pack(side='right')
         self._mutable.append(self.select_all)
-        box=self.card(parent)
-        box.pack(fill='both',expand=True,padx=18)
+        self.remove_many=button(tools,'删除勾选',lambda:self.remove_rows(self._selected),'danger',pad=6)
+        self._mutable.append(self.remove_many)
+        box=tk.Frame(parent,bg=PAPER)
+        box.pack(fill='both',expand=True,padx=6)
         columns=tk.Frame(box,bg=SOFT,height=34)
         columns.pack(fill='x')
         columns.pack_propagate(False)
-        label(columns,'选择',MUTED,12).place(x=12,y=8)
-        label(columns,'姓名',MUTED,12,True).place(x=70,y=8)
+        label(columns,'选择',MUTED,12).place(x=7,y=8)
+        self.col_title=label(columns,'姓名',MUTED,12,True)
+        self.col_title.place(x=70,y=8)
         self.second=label(columns,'身份（选填）',MUTED,12,True)
-        self.single_hint=label(columns,'每行一人',MUTED,12)
+        label(columns,'操作',MUTED,12).place(relx=1,x=-52,y=8)
+        self.single_hint=label(columns,'状态',MUTED,12)
+        self.kind_title=label(columns,'类型',MUTED,12)
+        self.episode_title=label(columns,'对应集数',MUTED,12)
         line(box)
-        self.gutter=tk.Canvas(box,bg=PAPER,width=59,highlightthickness=0,cursor='hand2')
+        self.gutter=tk.Canvas(box,bg=PAPER,width=69,highlightthickness=0,cursor='hand2')
         self.gutter.pack(side='left',fill='y')
         self.gutter.bind('<Button-1>',self._check_line)
         bar=ttk.Scrollbar(box,orient='vertical')
@@ -278,19 +395,40 @@ class Studio:
         def scroll(a,b):
             bar.set(a,b)
             self._paint_gutter()
+        self.actions=tk.Canvas(box,bg=PAPER,width=62,highlightthickness=0)
+        self.actions.pack(side='right',fill='y')
+        self._icons={(key,on):icon(self.actions,key,(ACCENT if key=='edit' else '#FC8A98') if on else '#8795A7',16)
+                     for key in ('edit','remove') for on in (False,True)}
+        self.actions.bind('<Motion>',self._action_hover)
+        self.actions.bind('<Leave>',lambda e:self._action_hover(None))
+        self.actions.bind('<Button-1>',self._row_click)
+        self.statuses=tk.Canvas(box,bg=PAPER,width=86,highlightthickness=0)
+        self.statuses.pack(side='right',fill='y')
+        self.meta=tk.Canvas(box,bg=PAPER,width=152,highlightthickness=0,cursor='hand2')
+        self.meta.bind('<Button-1>',self._check_line)
+        self.statuses.bind('<Button-1>',self._check_line)
+        self.statuses.configure(cursor='hand2')
+        for part in (self.gutter,self.statuses,self.meta,self.actions):
+            part.bind('<MouseWheel>',lambda e:self.name_box.yview_scroll(-int(e.delta/120),'units'))
         self.name_box=tk.Text(box,width=1,height=1,wrap='none',bg=PAPER,fg=INK,insertbackground=ACCENT,
-                              font=face(15),padx=10,pady=7,spacing1=6,spacing3=6,undo=True,
+                              font=face(15),padx=0,pady=7,spacing1=5,spacing3=5,undo=True,
                               relief='flat',bd=0,highlightthickness=0,yscrollcommand=scroll,
-                              selectbackground='#DCD8FF',selectforeground=INK,tabstyle='tabular')
+                              selectbackground='#26544F',selectforeground=INK,tabstyle='tabular')
         self.name_box.pack(fill='both',expand=True)
+        self.name_box.bind('<Shift-MouseWheel>',lambda e:(self.name_box.xview_scroll(-int(e.delta/120)*4,'units'),'break')[1])
         bar.config(command=self.name_box.yview)
+        self.name_box.bind('<Double-Button-1>',self._double_edit)
+        self.name_box.bind('<F2>',lambda e:self.edit_row(int(self.name_box.index('insert').split('.')[0])))
         self.name_box.bind('<<Modified>>',self._modified)
         self.name_box.bind('<<Paste>>',self._paste_event)
         self.name_box.bind('<Configure>',self._resize_columns)
         self.name_box.bind('<FocusIn>',lambda e:self.empty.place_forget())
         self.name_box.bind('<FocusOut>',lambda e:self.root.after_idle(self._empty_hint))
-        for name,color in (('run','#FFF2CD'),('ok','#E0F7EE'),('fail','#FFE9EE'),('pick',LIGHT)):
+        for name,color in (('run',ROW_COLORS['running']),('fail',ROW_COLORS['fail']),('pick','#23323C')):
             self.name_box.tag_configure('hl_'+name,background=color)
+        self.name_box.tag_configure('hl_ok',background=ROW_COLORS['ok'],foreground='#D9EEE9')
+        self.name_box.tag_configure('hl_fail',foreground='#FFD9DF')
+        self.name_box.tag_raise('sel')
         self.empty=tk.Frame(box,bg=PAPER,cursor='xterm')
         glyph(self.empty,'list',size=54).pack(pady=(0,9))
         label(self.empty,'导入表格，或点这里直接输入',INK,14,True).pack()
@@ -298,7 +436,8 @@ class Studio:
         self.empty_tip.pack(pady=(6,0))
         for w in [self.empty]+self.empty.winfo_children():
             w.bind('<Button-1>',lambda e:self.name_box.focus_set())
-        strip=row(parent,18,13)
+        strip=row(parent,15,8)
+        strip.pack_configure(side='bottom',before=box)
         self.source_label=label(strip,'',MUTED,12,anchor='w',width=1)
         self.source_label.pack(side='left',fill='x',expand=True)
         self.scope_label=label(strip,'',ACCENT,12,True)
@@ -308,57 +447,76 @@ class Studio:
     def _destinations(self,side):
         dest=self.card(side)
         dest.grid(row=0,column=0,sticky='nsew')
-        label(dest,'成片去向',size=17,bold=True).pack(anchor='w',padx=18,pady=(18,12))
+        h=row(dest,15,(10,9))
+        label(h,'输出位置',size=16,bold=True).pack(side='left')
+        self.match_badge=label(h,'',ACCENT,12,True)
+        self.match_badge.pack(side='right')
         self.routes=[]
         for i,(title,sym) in enumerate([('仅输出','folder'),('项目归档','layers')]):
             if self.lite and i: break
             card=tk.Frame(dest,bg=PAPER,highlightthickness=1,cursor='hand2')
-            card.pack(fill='x',padx=17,pady=(0,10))
-            head=row(card,12,(10,4))
+            card.pack(fill='x',padx=14,pady=(0,7))
+            head=row(card,10,(6,2))
             badge=glyph(head,sym,ACCENT)
             badge.pack(side='left')
             lb=label(head,title,size=14,bold=True)
             lb.pack(side='left',padx=7)
             dot=tk.Canvas(head,width=18,height=18,bg=PAPER,highlightthickness=0)
             dot.pack(side='right')
-            desc=label(card,color=MUTED,size=12,anchor='w',justify='left',wraplength=253)
-            desc.pack(fill='x',padx=12,pady=(0,10))
+            desc=label(card,color=MUTED,size=13,anchor='w',justify='left',wraplength=286)
+            desc.pack(fill='x',padx=11,pady=(0,7))
             for w in (card,head,badge,lb,dot,desc):
                 w.bind('<Button-1>',lambda e,n=i: self.choose_route(n))
             self.routes.append((card,head,badge,lb,dot,desc))
-        info=row(dest,16)
+        info=row(dest,13)
         self.path_btn=button(info,'更改输出目录',self.pick_dir,'link',pad=3)
         self.path_btn.pack(side='left')
         self._mutable.append(self.path_btn)
         if not self.lite:
-            self.project_btn=button(info,'选择项目',self.project_dialog,'link',pad=3)
+            self.project_btn=button(info,'更换项目',self.project_dialog,'link',pad=3)
             self.project_btn.pack(side='right')
             self._mutable.append(self.project_btn)
         self.route_note=label(dest,color=MUTED,size=12,justify='left',anchor='nw',wraplength=278)
-        self.route_note.pack(fill='both',expand=True,padx=18,pady=(4,8))
+        self.route_note.pack(fill='x',padx=16,pady=(2,4))
+        self.library=tk.Frame(dest,bg=SOFT)
+        self.library_path=label(self.library,'',MUTED,12,anchor='w',width=1)
+        self.library_path.pack(side='left',fill='x',expand=True,padx=(10,0))
+        if not self.lite:
+            locate=button(self.library,'设置',lambda:self.options(2),'plain',pad=8)
+            locate.pack(side='right')
+            self._mutable.append(locate)
+            def reflow(event):
+                spacious=event.height>=276
+                if spacious and not self.library.winfo_manager():
+                    self.library.pack(side='bottom',fill='x',padx=14,pady=(1,12))
+                elif not spacious:self.library.pack_forget()
+                inset=11 if event.height>=300 else 8 if event.height>=246 else 5
+                for card,h,_,_,_,d in self.routes:
+                    h.pack_configure(pady=(inset,3))
+                    d.pack_configure(pady=(0,inset))
+            dest.bind('<Configure>',reflow)
         opts=self.card(side)
-        opts.grid(row=1,column=0,sticky='ew',pady=(14,0))
-        header=row(opts,18,(13,5))
+        opts.grid(row=1,column=0,sticky='ew',pady=(10,0))
+        header=row(opts,15,(10,3))
         label(header,'导出选项',size=15,bold=True).pack(side='left')
         self.format_label=label(header,'MP4',ACCENT,12,True)
         self.format_label.pack(side='right')
         for text,var in [('导出后转透明通道 MOV',self.transparent_var),('断点续跑，跳过已有成片',self.resume_var),
-                         ('完成后打开目录',self.open_dir_var)]:
+                         ('完成后打开目录并复制路径',self.open_dir_var)]:
             c=check(opts,text,var)
-            c.pack(anchor='w',padx=17,pady=3)
+            c.pack(anchor='w',padx=15,pady=2)
             self._mutable.append(c)
-        tk.Frame(opts,height=10,bg=PAPER).pack()
+        tk.Frame(opts,height=8,bg=PAPER).pack()
 
     def _footer(self):
         base=tk.Frame(self.root,bg=PAPER)
         base.pack(side='bottom',fill='x')
-        self.pbar=ttk.Progressbar(base,mode='determinate')
         line(base)
-        strip=row(base,22,(12,14))
+        strip=row(base,18,(10,11))
         actions=tk.Frame(strip,bg=PAPER)
         actions.pack(side='right',padx=(15,0))
-        self.start_btn=button(actions,'开始批量',self.start,'main','play',19)
-        self.preview_btn=button(actions,'预览',self.preview,'plain',pad=14)
+        self.start_btn=button(actions,'开始批量',self.start,'main','play',24)
+        self.preview_btn=button(actions,'输出预览',self.preview,'plain',pad=15)
         self.rerun_btn=button(actions,'重跑失败',self.rerun_failed,'link')
         self.stop_btn=button(actions,'停止',self.stop,'danger')
         self.pause_btn=button(actions,'暂停',self.toggle_pause,'soft')
@@ -373,10 +531,7 @@ class Studio:
         self.footer_path.bind('<Configure>',lambda e:self.footer_path.configure(wraplength=max(300,e.width-4)))
         self.footer_path.bind('<Button-1>',lambda e:self.copy_destination())
         self.footer_path.configure(cursor='hand2')
-        self.live=tk.Frame(base,bg=PAPER)
-        label(self.live,textvariable=self.progress_text_var,size=13,bold=True,anchor='w',width=1).pack(side='left',fill='x',expand=True)
-        label(self.live,textvariable=self.time_var,color=MUTED,size=12).pack(side='right')
-        label(self.live,textvariable=self.prog_var,color=ACCENT,size=12).pack(side='right',padx=10)
+
 
     def _controls(self, running):
         for w in (self.start_btn,self.preview_btn,self.rerun_btn,self.pause_btn,self.stop_btn):
@@ -390,39 +545,316 @@ class Studio:
             b.configure(state='disabled' if running else 'normal')
         if hasattr(self,'name_box'):
             self.name_box.configure(state='disabled' if running else 'normal')
+        self._paint_gutter()
         if running:
-            self.pbar.pack(fill='x',padx=22)
-            self.live.pack(fill='x',padx=22,pady=(6,10))
-        elif hasattr(self,'pbar'):
-            self.pbar.pack_forget()
+            self.undo_btn.pack_forget()
+            self._undo_queue=None
+            for tag in ('hl_run','hl_ok','hl_fail'):
+                self.name_box.tag_remove(tag,'1.0','end')
+            self._paint_gutter()
 
+
+    def _monitor(self,body):
+        self._records=[]
+        self._completed=0
+        self._clock_job=None
+        self._work_done=0
+        console=self.card(body)
+        console.grid(row=1,column=0,sticky='nsew',padx=(0,12),pady=(10,0))
+        bar=row(console,14,(5,2))
+        label(bar,'运行日志',size=14,bold=True).pack(side='left')
+        self.log_count=label(bar,'',MUTED,12)
+        self.log_count.pack(side='left',padx=8)
+        button(bar,'展开',self.logs,'link',pad=5).pack(side='right')
+        self.brief=self._log_area(console,4)
+        panel=self.card(body)
+        panel.grid(row=1,column=1,sticky='nsew',pady=(10,0))
+        h=row(panel,15,(8,0))
+        label(h,'批次进度',size=14,bold=True).pack(side='left')
+        self.count_label=label(h,'0 / 0',MUTED,12)
+        self.count_label.pack(side='left',padx=10)
+        self.percent=label(h,'0%',ACCENT,19,True)
+        self.percent.pack(side='right')
+        self.pbar=BatchMeter(panel)
+        self.pbar.pack(fill='x',padx=15,pady=(7,8))
+        self.current=label(panel,'等待开始',INK,13,True,anchor='w',width=1)
+        self.current.pack(fill='x',padx=15)
+        counts=row(panel,15,(3,0))
+        self.stats=label(counts,'',MUTED,12,anchor='w')
+        self.stats.pack(side='left')
+        self.failed_stat=label(counts,'失败 0',MUTED,12,True)
+        self.failed_stat.pack(side='left',padx=(18,0))
+        self.timing=label(panel,'',MUTED,12,anchor='w',width=1)
+        self.timing.pack(fill='x',padx=15,pady=(2,9))
+        self._reset_progress()
+
+    def _reset_progress(self):
+        self._completed=self._work_done=0
+        self.percent.configure(text='0%',fg=ACCENT)
+        self.current.configure(text='等待开始')
+        self.pbar.set(0,1,False)
+        self._last_tick=None
+        self.stats.configure(text='生成 0      跳过 0')
+        self.failed_stat.configure(text='失败 0',fg=MUTED)
+        self.timing.configure(text='已用 00:00      预计剩余 --:--')
+
+    def _clock(self):
+        self._clock_job=None
+        if not self._running:return
+        elapsed=max(0,time.time()-self._start_time)
+        todo=max(0,self._total-self._completed)
+        eta=self._fmt_time(elapsed/self._work_done*todo) if self._work_done else '--:--'
+        state='正在停止' if self._cancel_requested else '已请求暂停' if self._runner.is_paused else '预计剩余 '+eta
+        self.timing.configure(text='已用 '+self._fmt_time(elapsed)+'      '+state)
+        self._clock_job=self.root.after(500,self._clock)
+
+    def _mark_row(self,index,status):
+        self._row_status[index]=status
+        start,end=f'{index}.0',f'{index}.end+1c'
+        for tag in ('hl_run','hl_ok','hl_fail'):
+            self.name_box.tag_remove(tag,start,end)
+        if status in ROW_COLORS:
+            tag='hl_run' if status=='running' else 'hl_'+status
+            self.name_box.tag_add(tag,start,end)
+
+    def progress_view(self,name='',status='',results=None,names=None,batch_size=None):
+        skipped=set(getattr(self._runner,'_skipped',()))
+        total=len(names) if names is not None else (batch_size if batch_size is not None else self._total)
+        if skipped or names is not None:
+            for i,txt in enumerate(self._text().splitlines(),1):
+                key=txt.split('\t')[0].strip()
+                if self._selected and i not in self._selected:continue
+                if key in skipped:self._mark_row(i,'skip')
+                elif results and key in results:self._mark_row(i,'ok' if results[key] else 'fail')
+                elif names is not None and self._row_status.get(i)=='running':self._mark_row(i,'fail')
+            self._paint_gutter()
+        if names is not None:
+            if self._clock_job:self.root.after_cancel(self._clock_job)
+            self._clock_job=None
+            ok=sum(bool(v) for v in (results or {}).values())-len(skipped)
+            failed=sum(not v for v in (results or {}).values())
+            used=self._fmt_time(time.time()-getattr(self,'_start_time',time.time()))
+            self.timing.configure(text='总用时 '+used)
+            title='未启动，请查看日志' if not results else '有未完成项' if failed else '批次完成'
+            if getattr(self._runner,'pinned_project',''):
+                title+=f"   ·   已归档 {getattr(self._runner,'_final_delivered',0)} 个文件"
+            if getattr(self._runner,'_transparent_fails',0):title+='   ·   透明转换失败'
+        else:
+            ok=sum(s=='ok' for s in self._row_status.values())
+            failed=sum(s=='fail' for s in self._row_status.values())
+            title={'running':'处理中','ok':'已生成','fail':'失败'}.get(status,'准备中')+'   '+name
+        self._animate_status()
+        self._work_done=max(0,ok+failed)
+        self._completed=self._work_done+len(skipped)
+        self.current.configure(text=title)
+        self.stats.configure(text=f'生成 {max(0,ok)}      跳过 {len(skipped)}')
+        self.failed_stat.configure(text=f'失败 {failed}',fg=ERROR if failed else MUTED)
+        self.pbar.set(self._completed,total)
+        self.count_label.configure(text=f'{self._completed} / {total}')
+        self.percent.configure(text=f'{int(self._completed*100/max(total,1))}%',fg='#FF909F' if failed else ACCENT)
+
+    def _result_window(self,results,names,folder='',other='',copied=False,opened=False,preview=False):
+        previous=getattr(self,'result_win',None)
+        if previous and previous.winfo_exists():previous.destroy()
+        runner=self._runner
+        results=results or {}
+        skipped=len(getattr(runner,'_skipped',()))
+        done=max(0,sum(bool(v) for v in results.values())-skipped)
+        missing=[n for n in names if not results.get(n)]
+        delivered=getattr(runner,'_final_delivered',0)
+        extra=getattr(runner,'_transparent_fails',0)
+        unfiled=max(0,len(getattr(runner,'_produced',()))-delivered) if getattr(runner,'pinned_project','') else 0
+        warning=bool(missing or extra or unfiled)
+        tint='#FFC783' if warning else ACCENT
+        top=self.result_win=tk.Toplevel(self.root)
+        top.withdraw()
+        top.title('模拟结果' if preview else '本批生成结果')
+        top.configure(bg=PAPER)
+        dark_title(top)
+        top.transient(self.root)
+        top.resizable(False,False)
+        head=row(top,24,(21,17))
+        badge=tk.Canvas(head,width=44,height=44,bg=PAPER,highlightthickness=0)
+        badge.pack(side='left')
+        badge.create_oval(1,1,43,43,fill='#473726' if warning else LIGHT,outline='')
+        if warning:badge.create_text(22,22,text='!',fill=tint,font=face(22,True))
+        else:badge.create_line(12,22,19,29,32,15,width=3,fill=tint,joinstyle='round',capstyle='round')
+        title='批次已结束' if warning else '生成完成' if done else '全部已跳过'
+        if preview:title='模拟已停止' if missing else '模拟完成'
+        label(head,title,INK,20,True).pack(side='left',padx=12)
+        elapsed=self._fmt_time(time.time()-getattr(self,'_start_time',time.time()))
+        label(head,'耗时  '+elapsed,MUTED,13).pack(side='right')
+        metrics=tk.Frame(top,bg=BG)
+        metrics.pack(fill='x',padx=24)
+        for i,(title,n,color) in enumerate([('总计',len(names),INK),('模拟生成' if preview else '已生成',done,ACCENT),
+                                            ('已跳过',skipped,'#99BCEB'),('未完成',len(missing),'#FC939B' if missing else INK)]):
+            metrics.grid_columnconfigure(i,weight=1,uniform='m')
+            label(metrics,str(n),color,22,True).grid(row=0,column=i,pady=(9,1))
+            label(metrics,title,MUTED,12).grid(row=1,column=i,pady=(0,11))
+        notes=[]
+        if missing:notes.append('未完成    '+'、'.join(missing[:3])+(' 等' if len(missing)>3 else ''))
+        if extra:notes.append(f'透明转换失败 {extra} 条，请查看日志。')
+        if delivered:notes.append(f'已归档 {delivered} 个文件')
+        if unfiled:notes.append(f'{unfiled} 个文件未归档，保留在输出目录。')
+        if preview:notes.append('仅演示界面，未生成文件，也没有打开目录或更改剪贴板。')
+        if not folder and not preview:notes.append('本批没有新成片，已保留剪贴板内容。')
+        if notes:label(top,'\n'.join(notes),tint if warning else MUTED,13,justify='left',wraplength=488).pack(anchor='w',padx=24,pady=(14,0))
+        feedback=tk.StringVar(top,value='  ·  '.join(t for t,flag in [('目录已打开',opened),('路径已复制',copied)] if flag))
+        def copy(path):
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(path)
+                feedback.set('路径已复制')
+            except tk.TclError:feedback.set('复制失败，请重试')
+        def reveal(path):
+            try:os.startfile(path)
+            except OSError as ex:messagebox.showerror('无法打开目录',str(ex),parent=top)
+        for caption,path in [('预计成片目录' if preview else '成片目录',folder),('其他成片',other)]:
+            if not path:continue
+            bar=row(top,24,(14,5))
+            label(bar,caption,INK,13,True).pack(side='left')
+            if not preview:
+                button(bar,'打开目录',lambda p=path:reveal(p),'link',pad=6).pack(side='right')
+                button(bar,'复制路径',lambda p=path:copy(p),'link',pad=6).pack(side='right')
+            path_view=label(top,path,'#C4D1E0',13,bg=SOFT,wraplength=462,anchor='w',justify='left')
+            path_view.pack(fill='x',padx=24,ipadx=11,ipady=9)
+        line(top,24,(20,0))
+        tail=row(top,24,(14,18))
+        label(tail,textvariable=feedback,color=ACCENT,size=12).pack(side='left')
+        button(tail,'完成',top.destroy,'main',pad=25).pack(side='right')
+        button(tail,'查看日志',lambda:(top.destroy(),self.logs()),'plain').pack(side='right',padx=10)
+        top.bind('<Return>',lambda e:top.destroy())
+        top.bind('<Escape>',lambda e:top.destroy())
+        if self.root.state()=='iconic':self.root.deiconify()
+        top.update_idletasks()
+        self._center(top,540,top.winfo_reqheight())
+        top.deiconify()
+        top.lift()
+        top.grab_set()
+        top.focus_set()
+        top.attributes('-topmost',True)
+        top.after(680,lambda:top.attributes('-topmost',False))
+
+    def _log_area(self,parent,height):
+        layer=tk.Frame(parent,bg=PAPER)
+        layer.pack(fill='both',expand=True,padx=(14,8),pady=(1,8))
+        area=tk.Text(layer,bg=PAPER,fg='#CCD3DD',height=height,width=1,relief='flat',
+                     font=face(12 if height==4 else 13),highlightthickness=0,wrap='char',
+                     spacing1=2,spacing3=2,bd=0,state='disabled',selectbackground=LIGHT,selectforeground=INK)
+        scroll=ttk.Scrollbar(layer,command=area.yview)
+        scroll.pack(side='right',fill='y')
+        area.configure(yscrollcommand=scroll.set)
+        area.pack(fill='both',expand=True)
+        area.tag_config('time',foreground='#8D99AC',font=('Consolas',-13))
+        for key,color in [('异常','#FF8A96'),('完成',ACCENT),('提示','#F5C672'),('记录','#85B6FA')]:
+            area.tag_config(key,foreground=color)
+        return area
+
+    def _write_event(self,area,record):
+        stamp,kind,text=record
+        follow=area.yview()[1]>.995
+        area.configure(state='normal')
+        if area.index('end-1c')!='1.0':area.insert('end','\n')
+        area.insert('end',stamp+'  ','time')
+        area.insert('end',kind+'   ',kind)
+        area.insert('end',text)
+        if area==self.brief and int(area.index('end').split('.')[0])>101:area.delete('1.0','2.0')
+        if follow or area==self.brief:area.see('end')
+        area.configure(state='disabled')
+
+    def _accept_event(self,r):
+        return (self.level.get()=='全部' or self.level.get()==r[1]) and self.search.get().strip().casefold() in r[2].casefold()
+
+    def _filter_events(self,*args):
+        self.log_box.configure(state='normal')
+        self.log_box.delete('1.0','end')
+        for event in self._records:
+            if self._accept_event(event):self._write_event(self.log_box,event)
+        self.log_box.configure(state='disabled')
+        self.log_box.see('end')
+
+    def add_event(self,msg):
+        for part in msg.splitlines():
+            text=part.strip()
+            if not text:continue
+            kind='记录'
+            if re.search('失败[1-9]|异常|中断|!!|无法|未确认|超时|未连接|错误|失败(?!0)',text):kind='异常'
+            elif re.search('跳过|提醒|未匹配|请先|暂停|仅文件名',text):kind='提示'
+            elif re.search('已匹配|成功|完成|已归档|已导出|已生成|复核通过',text):kind='完成'
+            event=(time.strftime('%H:%M:%S'),kind,text)
+            self._records.append(event)
+            self._write_event(self.brief,event)
+            if self._accept_event(event):self._write_event(self.log_box,event)
+        self.log_count.configure(text=str(len(self._records)) if self._records else '')
 
     def _tools(self):
         self.log_win=tk.Toplevel(self.root)
         self.log_win.withdraw()
         self.log_win.title('运行日志')
-        self.log_win.geometry('720x500')
+        self.log_win.transient(self.root)
+        self.log_win.geometry('800x525')
+        self.log_win.minsize(640,360)
+        dark_title(self.log_win)
+        self.log_win.bind('<Escape>',lambda e:self.log_win.withdraw())
         self.log_win.protocol('WM_DELETE_WINDOW',self.log_win.withdraw)
         self.log_win.configure(bg=PAPER)
         head=row(self.log_win,16,12)
         label(head,'运行日志',size=17,bold=True).pack(side='left')
         for name,fn in [('清空',self.clear_log),('导出',self.export_log),('复制',self.copy_log)]:
             button(head,name,fn,'plain').pack(side='right',padx=4)
-        self.log_box=tk.Text(self.log_win,state='disabled',relief='flat',font=face(13),bg=SOFT,fg=INK,
-                             padx=15,pady=12,wrap='word',spacing3=3)
-        self.log_box.pack(fill='both',expand=True,padx=16,pady=(0,14))
+        filters=row(self.log_win,16,(0,12))
+        self.search=tk.StringVar(self.root)
+        self.level=tk.StringVar(self.root,'全部')
+        label(filters,'搜索',MUTED).pack(side='left',padx=(0,10))
+        ttk.Entry(filters,textvariable=self.search).pack(side='left',expand=True,fill='x')
+        ttk.Combobox(filters,state='readonly',width=10,textvariable=self.level,
+                     values=('全部','异常','提示','完成','记录')).pack(side='left',padx=(12,0))
+        self.search.trace_add('write',self._filter_events)
+        self.level.trace_add('write',self._filter_events)
+        line(self.log_win,gap=(0,8))
+        self.log_box=self._log_area(self.log_win,12)
+        label(self.log_win,'复制与导出包含全部记录',MUTED,12).pack(anchor='w',padx=16,pady=(0,12))
         top=self.settings=tk.Toplevel(self.root)
         top.withdraw()
         top.title('工作台设置')
+        dark_title(top)
         top.configure(bg=PAPER)
         top.protocol('WM_DELETE_WINDOW',self._close_options)
         top.bind('<Escape>',lambda e:self._close_options())
-        self.tabs=ttk.Notebook(top)
-        self.tabs.pack(fill='both',expand=True,padx=18,pady=15)
+        tkstyle=ttk.Style(self.root)
+        tkstyle.layout('Pages.TNotebook.Tab',[])
+        tkstyle.layout('Pages.TNotebook',[('Notebook.padding',{'sticky':'nswe'})])
+        tkstyle.configure('Pages.TNotebook',background=PAPER,borderwidth=0,tabmargins=0,lightcolor=PAPER,darkcolor=PAPER,bordercolor=PAPER)
+        rail=tk.Frame(top,bg=BG,width=172)
+        rail.pack(side='left',fill='y')
+        rail.pack_propagate(False)
+        brand=row(rail,18,(22,23))
+        glyph(brand,'tune',size=22).pack(side='left')
+        label(brand,'工作台设置',INK,16,True).pack(side='left',padx=8)
+        self.nav=[]
+        button(rail,'使用帮助',self.show_help,'plain',pad=20).pack(side='bottom',pady=20)
+        self.tabs=ttk.Notebook(top,style='Pages.TNotebook')
+        self.tabs.pack(fill='both',expand=True,padx=12,pady=(8,0))
 
         def page(title):
-            frame=tk.Frame(self.tabs,bg=PAPER,padx=14,pady=15)
+            index=len(self.nav)
+            nav_title,symbol,description={
+                '剪映':('剪映连接','video','选择剪映程序，或打开最近使用的草稿。'),
+                '输出':('本地输出','folder','设置成片目录与透明通道转换工具。'),
+                '项目归档':('项目归档','layers','从项目根目录匹配剧名。每批单独决定是否归档。'),
+                '模板与备份':('预设与备份','paste','保存常用输出方案，或把配置迁移到其他电脑。')
+            }[title]
+            item=button(rail,nav_title,lambda idx=index:self._switch_page(idx),'plain',symbol)
+            item.configure(padding=(13,11))
+            item.pack(fill='x',padx=12,pady=4)
+            self.nav.append(item)
+            frame=tk.Frame(self.tabs,bg=PAPER,padx=15,pady=14)
             self.tabs.add(frame,text=title)
+            h=row(frame)
+            label(h,nav_title,INK,19,True).pack(side='left')
+            if not index:label(h,textvariable=self.link_status_var,color=ACCENT).pack(side='right')
+            label(frame,description,MUTED,12).pack(anchor='w',pady=(5,12))
+            line(frame,gap=(0,6))
             return frame
 
         def field(parent,title,variable,pick=None):
@@ -469,32 +901,46 @@ class Studio:
             ttk.Combobox(bar,values=('询问','覆盖','自动改名','跳过'),width=12,state='readonly',
                          textvariable=self.conflict_var).pack(side='left',padx=14)
             check(archive,'归档后移走输出目录中的成片（关闭则保留一份）',self.final_move_var).pack(anchor='w')
-            label(archive,'匹配只提供建议。选择项目并确认后，本次任务才会归档。',MUTED,12).pack(anchor='w',pady=12)
+            label(archive,'点击匹配到的项目即可启用归档。变更勾选后自动切回仅输出。',MUTED,12).pack(anchor='w',pady=12)
         templates=page('模板与备份')
-        label(templates,'输出预设',bold=True).pack(anchor='w')
+        label(templates,'输出预设',bold=True).pack(anchor='w',pady=(10,0))
         self.tpl_combo=ttk.Combobox(templates,state='readonly')
         self.tpl_combo.pack(fill='x',pady=10)
         self.tpl_combo.bind('<<ComboboxSelected>>',self._tpl_selected)
         actions(templates,[('另存为模板',self.save_template),('删除模板',self.delete_template)])
         line(templates,gap=14)
+        label(templates,'本机配置',bold=True).pack(anchor='w',pady=(9,0))
         actions(templates,[('备份配置',self.backup_config),('恢复配置',self.restore_config)])
         label(templates,'应用模板或恢复配置后，本次任务会回到仅输出。',MUTED,12).pack(anchor='w',pady=8)
         tail=row(top,20,(0,14))
-        button(tail,'使用帮助',self.show_help,'link').pack(side='left')
+        label(tail,'关闭窗口后自动保存设置',MUTED,12).pack(side='left')
         button(tail,'完成',self._close_options,'main',pad=23).pack(side='right')
+        tail.pack_configure(side='bottom',before=self.tabs,padx=26)
 
     def logs(self):
+        if not self.log_win.winfo_ismapped():
+            self._center(self.log_win,800,525)
         self.log_win.deiconify()
         self.log_win.lift()
         self.log_box.see('end')
 
+    def _center(self,top,w,h):
+        x=max(0,self.root.winfo_rootx()+(self.root.winfo_width()-w)//2)
+        y=max(0,self.root.winfo_rooty()+(self.root.winfo_height()-h)//2-16)
+        top.geometry(f'{w}x{h}+{x}+{y}')
+
+    def _switch_page(self,index):
+        self.tabs.select(index)
+        for i,b in enumerate(self.nav):
+            b.configure(style='Soft.TButton' if index==i else 'Plain.TButton')
+
     def options(self,index=1):
         if self._running: return
-        self.tabs.select(index)
+        self._switch_page(index)
         top=self.settings
         top.transient(self.root)
-        top.geometry('570x494+%d+%d'%(max(0,self.root.winfo_rootx()+(self.root.winfo_width()-570)//2),
-                                      max(0,self.root.winfo_rooty()+32)))
+        top.minsize(716,550)
+        self._center(top,744,562)
         top.deiconify()
         top.lift()
         top.grab_set()
@@ -506,14 +952,15 @@ class Studio:
         self._render_plan()
 
     def _resize_columns(self,e=None):
-        self._tab=max(150,int((e.width if e else max(415,self.name_box.winfo_width()))*.42))
+        self.col_title.configure(text='姓名' if self._dual else '上屏文字')
+        self._tab=max(125,int((e.width if e else max(415,self.name_box.winfo_width()))*.42))
         self.name_box.configure(tabs=(self._tab,))
         if self._dual:
             self.second.place(x=70+self._tab,y=8)
-            self.single_hint.place_forget()
+            self.single_hint.place(relx=1,x=-103,y=8,anchor='ne')
         else:
             self.second.place_forget()
-            self.single_hint.place(relx=1,x=-14,y=8,anchor='ne')
+            self.single_hint.place(relx=1,x=-103,y=8,anchor='ne')
 
     def set_mode(self,mode):
         if self._running: return
@@ -539,19 +986,133 @@ class Studio:
         self.name_box.edit_modified(False)
         self._reset_batch()
 
+    def _row_at(self,y):
+        i=int(self.name_box.index(f'@0,{y}').split('.')[0])
+        info=self.name_box.dlineinfo(f'{i}.0')
+        if info and i in self._indices and info[1]<=y<info[1]+info[3]:return i
+
+    def _action_hover(self,e):
+        index=self._row_at(e.y) if e and not self._running else None
+        value=(index, int(e.x>=31)) if index else None
+        if value!=self._hover_action:
+            self._hover_action=value
+            self.actions.configure(cursor='hand2' if value else '')
+            self._paint_gutter()
+
+    def _row_click(self,e):
+        i=self._row_at(e.y)
+        if self._running or not i:return
+        if e.x<31:self.edit_row(i)
+        else:self.remove_rows({i})
+
+    def _double_edit(self,e):
+        i=self._row_at(e.y)
+        if i:self.edit_row(i)
+        return 'break'
+
+    def edit_row(self,i):
+        if self._running or i not in self._indices:return
+        old=self.name_box.get(f'{i}.0',f'{i}.end')
+        name,_,role=old.partition('\t') if self._dual else (old,'','')
+        top=tk.Toplevel(self.root)
+        top.title('编辑人名条')
+        top.configure(bg=PAPER)
+        dark_title(top)
+        top.transient(self.root)
+        self._center(top,504,300 if self._dual else 230)
+        top.resizable(False,False)
+        top.grab_set()
+        header=row(top,21,(17,10))
+        glyph(header,'edit',size=19).pack(side='left')
+        label(header,f'编辑第 {i} 条',INK,16,True).pack(side='left',padx=10)
+        label(header,self.mode_var.get(),MUTED,12).pack(side='right')
+        fields=[]
+        for title,value in ([('姓名',name),('身份（选填）',role)] if self._dual else [('上屏文字',name)]):
+            label(top,title,MUTED).pack(anchor='w',padx=22,pady=(6,4))
+            entry=ttk.Entry(top,font=face(15))
+            entry.pack(fill='x',padx=22)
+            entry.insert(0,value)
+            fields.append(entry)
+        hint=label(top,'仅修改本次名单，原表格保持不变。',MUTED,12)
+        hint.pack(anchor='w',padx=22,pady=(8,0))
+        def save(*_):
+            values=[w.get().strip() for w in fields]
+            if not values[0] or any(re.search(r'[\r\n\t]',v) for v in values):
+                hint.configure(text='请填写单行文字，不要使用换行或制表符。',fg='#FF8E98')
+                return
+            new='\t'.join(values)
+            if new!=old:
+                self.name_box.edit_separator()
+                self.name_box.replace(f'{i}.0',f'{i}.end',new)
+                self.name_box.edit_separator()
+                self._modified()
+                self._log(f'已更新第 {i} 条   {values[0]}')
+            top.destroy()
+            self.name_box.see(f'{i}.0')
+        buttons=row(top,22,(12,12))
+        button(buttons,'保存',save,'main',pad=24).pack(side='right')
+        button(buttons,'取消',top.destroy,'plain',pad=17).pack(side='right',padx=8)
+        top.bind('<Return>',save)
+        top.bind('<Escape>',lambda e:top.destroy())
+        fields[0].selection_range(0,'end')
+        fields[0].focus_set()
+
+    def _queue_state(self):
+        return (self._text(),self._selected.copy(),self._scenes.copy(),self._episodes.copy(),
+                self._source,self._candidate,self._reason,getattr(self,'_last_title',''),self.name_box.yview()[0])
+
+    def _restore_rows(self,state,keep):
+        _,selected,scenes,episodes,source,candidate,reason,title,y=state
+        if not self._indices:return
+        self._selected={j for j,i in enumerate(keep,1) if i in selected and j in self._indices}
+        self._scenes={j for j,i in enumerate(keep,1) if i in scenes and j in self._indices}
+        self._episodes={j:episodes[i] for j,i in enumerate(keep,1) if i in episodes}
+        self._source=source
+        self._last_title=title
+        self.final_title_var.set(title)
+        if candidate and reason!='手动选择':
+            self._candidate,self._reason=candidate,reason
+        elif source and not candidate:self._run_match_preview_async()
+        self._refresh_editor()
+        self._render_plan()
+        self.name_box.yview_moveto(y)
+
+    def remove_rows(self,indices):
+        if self._running:return
+        removed=self._indices.intersection(indices)
+        if not removed:return
+        state=self._queue_state()
+        rows=state[0].split('\n')
+        keep=[i for i in range(1,len(rows)+1) if i not in removed]
+        self._replace_text('\n'.join(rows[i-1] for i in keep))
+        self._restore_rows(state,keep)
+        self._undo_queue=state
+        self.undo_btn.pack(side='left',padx=5)
+        self._log(f'已从本次名单移除 {len(removed)} 条，可撤销。')
+
+    def undo_delete(self):
+        if self._running or not self._undo_queue:return
+        state=self._undo_queue
+        self._replace_text(state[0])
+        self._restore_rows(state,range(1,state[0].count('\n')+2))
+        self._log('已撤销上一次删除。')
+
     def _modified(self,event=None):
         if not self.name_box.edit_modified(): return
         self.name_box.edit_modified(False)
         if self._text()!=self._snapshot:
-            previous=self._selected.copy() if self._snapshot.count('\n')==self._text().count('\n') else set()
+            state=self._queue_state()
+            same=self._snapshot.count('\n')==state[0].count('\n')
             self._reset_batch()
-            if previous:
-                self._selected=previous & self._indices
-                self._scope()
-                self._render_plan()
+            if same and (state[1] or state[4]):
+                self._restore_rows(state,range(1,state[0].count('\n')+2))
 
     def _reset_batch(self):
         self._snapshot=self._text()
+        self._undo_queue=None
+        self.undo_btn.pack_forget()
+        self._scenes.clear()
+        self._episodes.clear()
         self._source=''
         self._selected.clear()
         self._row_status.clear()
@@ -561,9 +1122,9 @@ class Studio:
         self.final_title_var.set('')
         self._revision+=1
         self._auto_title=None
+        self._last_title=''
         self.rerun_btn.pack_forget()
-        self.live.pack_forget()
-        self.pbar.configure(value=0)
+        self._reset_progress()
         for tag in ('hl_run','hl_ok','hl_fail','hl_pick'):
             self.name_box.tag_remove(tag,'1.0','end')
         self._refresh_editor()
@@ -573,23 +1134,62 @@ class Studio:
         for i,b in enumerate(self.mode_buttons):
             b.configure(style='Soft.TButton' if i==int(self._dual) else 'Plain.TButton')
         self._indices={i for i,s in enumerate(self._text().split('\n'),1) if s.strip()}
-        self.counter.configure(text=f'{len(self._indices)} 人')
+        self.counter.configure(text=f'{len(self._indices)} 人' if self._dual else f'{len(self._indices)} 条')
         self.empty_tip.configure(text='姓名和身份用 Tab 分隔，身份可以留空' if self._dual else '支持 Excel、CSV、TXT 和直接粘贴')
         self.source_label.configure(text=self._source or ('开始后依次标记姓名、身份两条轨道' if self._dual else '请先在剪映中选中姓名文字条'))
+        if self._scenes and self._indices-self._scenes:
+            self.meta.pack(side='right',fill='y',before=self.name_box)
+            self.kind_title.place(relx=1,x=-303,y=8)
+            self.episode_title.place(relx=1,x=-248,y=8)
+            self.kinds[0].configure(text='角色 '+str(len(self._indices-self._scenes)))
+            self.kinds[1].configure(text='场景 '+str(len(self._scenes)))
+            self.kind_bar.pack(side='left')
+        else:
+            self.kind_bar.pack_forget()
+            self.meta.pack_forget()
+            self.episode_title.place_forget()
+            self.kind_title.place_forget()
         self._empty_hint()
         self._scope()
         self.root.after_idle(self._paint_gutter)
 
     def _empty_hint(self):
         if not self._text() and self.root.focus_get()!=self.name_box:
-            self.empty.place(relx=.5,rely=.55,anchor='center')
+            self.empty.place(relx=.5,rely=.56,anchor='center')
         else:
             self.empty.place_forget()
+
+    def _animate_status(self):
+        if self._line_fx:return
+        def frame():
+            self._line_fx=None
+            live=False
+            if self._running and not getattr(self._runner,'is_paused',False):
+                if self.statuses.find_withtag('busy'):
+                    self.statuses.itemconfigure('busy',start=-int(time.monotonic()*300)%360)
+                live=True
+            if self._last_tick:
+                line_no,started=self._last_tick
+                t=min(1,(time.monotonic()-started)/.24)
+                tag=f'ok{line_no}'
+                info=self.name_box.dlineinfo(f'{line_no}.0')
+                if info and self.gutter.find_withtag(tag):
+                    y=info[1]+info[3]//2
+                    k=1-(1-t)**2
+                    if k<.4:self.gutter.coords(tag,12,y,12+10*k,y+10*k)
+                    else:self.gutter.coords(tag,12,y,16,y+4,16+10*(k-.4),y+4-13*(k-.4))
+                if t==1:self._last_tick=None
+                else:live=True
+            if live:self._line_fx=self.root.after(32,frame)
+        frame()
 
     def _paint_gutter(self,*args):
         if not hasattr(self,'name_box') or not hasattr(self,'_indices'): return
         g=self.gutter
         g.delete('all')
+        self.statuses.delete('all')
+        self.meta.delete('all')
+        self.actions.delete('all')
         i=int(self.name_box.index('@0,0').split('.')[0])
         while True:
             info=self.name_box.dlineinfo(f'{i}.0')
@@ -597,20 +1197,67 @@ class Studio:
             if i in self._indices:
                 y=info[1]+info[3]//2
                 on=i in self._selected
-                g.create_rectangle(10,y-7,24,y+7,outline=ACCENT if on else '#C4CCDB',fill=ACCENT if on else PAPER)
-                if on:g.create_line(13,y,16,y+3,22,y-4,width=2,fill=PAPER)
-                color={'ok':'#14886B','fail':'#C03854','running':ACCENT}.get(self._row_status.get(i),MUTED)
-                g.create_text(51,y,anchor='e',text=i,fill=color,font=face(12))
+                status=self._row_status.get(i)
+                bg=ROW_COLORS.get(status)
+                if bg:
+                    # The text tag covers the full line. Align the adjoining canvases with the same bounds.
+                    top=max(7,info[1])
+                    bottom=min(self.name_box.winfo_height()-7,info[1]+info[3])
+                    if bottom>top:
+                        for part in (g,self.meta,self.statuses,self.actions):
+                            part.create_rectangle(0,top,part.winfo_width(),bottom,fill=bg,outline='',tags=f'band{i}')
+                if not self._running:
+                    for j,action in enumerate(('edit','remove')):
+                        hover=self._hover_action==(i,j)
+                        x=15+j*31
+                        if hover:self.actions.create_oval(x-13,y-13,x+13,y+13,fill=LIGHT if not j else '#492D39',outline='')
+                        self.actions.create_image(x,y,image=self._icons[action,hover])
+                # A result mark is not a selection for the next export.
+                if status in ('ok','fail'):
+                    tint=ACCENT if status=='ok' else ERROR
+                    g.create_oval(8,y-9,26,y+9,fill=tint,outline='')
+                    if status=='ok':
+                        g.create_line(12,y,16,y+4,22,y-4,width=2,capstyle='round',joinstyle='round',
+                                      fill='#10332C',tags=f'ok{i}')
+                    else:
+                        for sign in (1,-1):
+                            g.create_line(17-sign*4,y-4,17+sign*4,y+4,width=2,capstyle='round',fill='#511427')
+                else:
+                    g.create_rectangle(10,y-7,24,y+7,outline=ACCENT if on else '#606D7C',fill=ACCENT if on else PAPER)
+                    if on:g.create_line(13,y,16,y+3,22,y-4,width=2,fill=PAPER)
+                color={'ok':'#8795A7','fail':'#FF889C','running':'#95C8FF'}.get(self._row_status.get(i),MUTED)
+                g.create_text(51,y,anchor='e',text=f'{i:02}',fill=color,font=('Consolas',-13))
+                title,fg={'ok':('已完成',ACCENT),'fail':('失败',ERROR),'running':('处理中','#FFBF62'),
+                          'skip':('已跳过','#8EB6E5')}.get(status,('待处理',MUTED) if not self._selected or on else ('未选中','#78808D'))
+                if self._scenes:
+                    scene=i in self._scenes
+                    color='#E3B573' if scene else '#A2BDE1'
+                    self.meta.create_text(7,y,text='场景' if scene else '角色',fill=color,font=face(12),anchor='w')
+                    ep=self._episodes.get(i,'')
+                    self.meta.create_text(62,y,text=ep[:7]+('…' if len(ep)>7 else '') if ep else '—',
+                                          fill=MUTED if ep else '#647081',font=face(12),anchor='w')
+                if status=='running':
+                    fg='#95C8FF'
+                    self.statuses.create_arc(6,y-6,18,y+6,start=0,extent=268,width=2,style='arc',outline=fg,tags='busy')
+                    g.create_line(2,y-9,2,y+9,width=3,capstyle='round',fill=fg)
+                else:self.statuses.create_oval(10,y-3,16,y+3,fill=fg,outline='')
+                self.statuses.create_text(24,y,anchor='w',text=title,font=face(12),fill=fg)
             i+=1
             if i>int(self.name_box.index('end-1c').split('.')[0]): break
 
     def _scope(self):
         n=len(self._selected)
-        self.scope_label.configure(text=f'只做勾选的 {n} 人' if n else ('未勾选时处理全部' if self._indices else ''))
+        self.scope_label.configure(text=f'只做勾选的 {n} 条' if n else ('未勾选时处理全部' if self._indices else ''))
         self.select_all.configure(text='取消勾选' if n else '全选')
+        if n:self.remove_many.pack(side='right',padx=(0,3))
+        else:self.remove_many.pack_forget()
         self.name_box.tag_remove('hl_pick','1.0','end')
+        self.name_box.tag_lower('hl_pick')
         for i in self._selected:
-            self.name_box.tag_add('hl_pick',f'{i}.0',f'{i}.end')
+            self.name_box.tag_add('hl_pick',f'{i}.0',f'{i}.end+1c')
+        for i,b in enumerate(self.kinds):
+            scope=self._scenes if i else self._indices-self._scenes
+            b.configure(style='Soft.TButton' if scope and scope==self._selected else 'Plain.TButton')
         self._paint_gutter()
 
     def _check_line(self,e):
@@ -620,6 +1267,12 @@ class Studio:
             self._selected.symmetric_difference_update([i])
             self._selection_changed()
 
+    def select_kind(self,scenes):
+        if self._running:return
+        self._selected=self._scenes.copy() if scenes else self._indices-self._scenes
+        self._selection_changed()
+        if self._selected:self.name_box.yview(f'{min(self._selected)}.0')
+
     def _toggle_all(self):
         if self._running: return
         self._selected=set() if self._selected else self._indices.copy()
@@ -628,7 +1281,9 @@ class Studio:
     def _selection_changed(self):
         self._active_project=self._approved_text=''
         self._last_fail_names=[]
-        self.live.pack_forget()
+        self._row_status.clear()
+        for tag in ('hl_run','hl_ok','hl_fail'): self.name_box.tag_remove(tag,'1.0','end')
+        self._reset_progress()
         self.rerun_btn.pack_forget()
         self._scope()
         self._render_plan()
@@ -652,10 +1307,18 @@ class Studio:
                 self._pair_data=dual_text.parse_text('\n'.join(rows))
                 return list(self._pair_data)
             names=[]
-            for row_text in rows:
+            stems={}
+            for i,row_text in enumerate(lines,1):
+                if not row_text.strip() or (self._selected and i not in self._selected):continue
                 if '\t' in row_text:
                     raise ValueError('检测到多列。请切换双文本，或只粘贴姓名一列。')
-                names.append(folder_name(row_text))
+                name=row_text.strip()
+                try: key=media_stem(name).casefold()
+                except ValueError as ex: raise ValueError(f'第 {i} 行「{name}」{ex}') from ex
+                if key in stems and stems[key]!=name:
+                    raise ValueError(f'第 {i} 行「{name}」与「{stems[key]}」导出文件同名，请调整其中一条。')
+                stems[key]=name
+                names.append(name)
             return list(dict.fromkeys(names))
         except Exception as ex:
             raise ValueError('名单需要检查\n'+str(ex)) from ex
@@ -707,23 +1370,42 @@ class Studio:
                     with open(path,'rb') as f:data=f.read()
                     try:text=data.decode('utf-8-sig')
                     except UnicodeDecodeError:text=data.decode('gb18030')
-                    sep='\t' if ext=='.tsv' or (ext=='.txt' and '\t' in text) else ','
+                    sep='\x1f' if ext=='.txt' and '\t' not in text and ',' not in text.partition('\n')[0] else '\t' if ext=='.tsv' or (ext=='.txt' and '\t' in text) else ','
                     rows=list(csv.reader(io.StringIO(text),delimiter=sep))
                 if not rows:raise ValueError('文件为空。')
                 header=[str(x or '').strip().lower() for x in rows[0]]
                 col=next((header.index(k) for k in dual_text.NAME if k in header),None)
                 if col is None:col=self._detect_english_col(header)
                 names=[]
+                scenes=set()
+                episodes={}
+                serial=header.index('序号') if '序号' in header else None
+                episode=header.index('对应集数') if '对应集数' in header else None
                 for cells in rows[int(col is not None):]:
                     pool=cells if col is None else cells[col:col+1]
-                    value=next((str(c).strip() for c in pool if c and self._is_english_name(str(c))),None)
-                    if value:names.append(value)
-                if not names:raise ValueError('未找到英文名列，请检查表头和姓名。')
-                self._set_names(list(dict.fromkeys(names)))
+                    value=next((str(c).strip() for c in pool if c is not None and str(c).strip()
+                                and (col is not None or len(cells)==1 or self._is_english_name(str(c)))),None)
+                    if not value or value in names: continue
+                    if re.search(r'[\r\n\t]',value):
+                        raise ValueError(f'「{value[:24]}」含换行或制表符，请将每条文字写在一行内。')
+                    names.append(value)
+                    if episode is not None and len(cells)>episode:
+                        episodes[len(names)]=str(cells[episode] or '').strip()
+                    if (serial is not None and episode is not None and len(cells)>max(serial,episode)
+                            and not cells[serial] and cells[episode]):
+                        scenes.add(len(names))
+                if not names:raise ValueError('没有找到可导出的文字，请检查英文名列。')
+                self._set_names(names)
+                self._scenes=scenes
+                self._episodes=episodes
+                if scenes:self._log(f'识别到 {len(names)-len(scenes)} 个角色、{len(scenes)} 条场景文字。')
+                for name in names:
+                    if media_stem(name)!=name:self._log(f'仅文件名调整  {name}  →  {media_stem(name)}.mp4')
             self._source=os.path.basename(path)
             self._fill_title_from_path(path)
+            self._last_title=self.final_title_var.get()
             self._refresh_editor()
-            self._log(f'导入 {self._source}，共 {len(self._indices)} 人。')
+            self._log(f'导入 {self._source}，共 {len(self._indices)} 条。')
             if auto_preview:self._run_match_preview_async()
         except Exception as ex:
             messagebox.showerror('导入失败',str(ex),parent=self.root)
@@ -748,12 +1430,14 @@ class Studio:
         self._revision+=1
         ticket=self._revision
         base=self.final_root_var.get().strip()
-        title=self.final_title_var.get().strip()
-        names=self._get_names()
-        self._reason='正在查找匹配项目…'
+        title=getattr(self,'_last_title','') or self.final_title_var.get().strip()
+        # 项目建议与文件名、任务勾选无关，名单校验只在执行及预览时进行。
+        names=[s.split('\t',1)[0].strip() for s in self._text().splitlines() if s.strip()]
+        self._reason='正在匹配项目…'
         self._render_plan()
         def work():
-            project,reason=self.match(base,title,names)
+            try:project,reason=self.match(base,title,names)
+            except OSError:project,reason=None,'项目目录不可用，检查网络或根目录'
             try:self.root.after(0,self._offer,ticket,project,reason)
             except (RuntimeError,tk.TclError):pass
         threading.Thread(target=work,daemon=True).start()
@@ -762,6 +1446,7 @@ class Studio:
         if self._revision!=ticket or self._running or self._active_project:return
         self._candidate=project or ''
         self._reason=reason
+        self._log(('已匹配项目  '+project) if project else '未匹配  '+reason)
         self._render_plan()
 
     def choose_route(self,archive):
@@ -769,6 +1454,9 @@ class Studio:
         if not archive:
             self._active_project=self._approved_text=''
             self._render_plan()
+        elif self._candidate and not self._active_project and not self.lite:
+            try:self._approve(self._candidate)
+            except (ValueError,OSError) as ex:messagebox.showwarning('项目不可用',str(ex),parent=self.root)
         elif not self.lite:self.project_dialog()
 
     def preview_final_match(self,auto=False):
@@ -780,8 +1468,8 @@ class Studio:
         plan=self._plan(project)
         plan.validate()
         self._revision+=1
+        if self._candidate!=project:self._reason='手动选择'
         self._candidate=project
-        self._reason='本次手动选择'
         self._active_project=project
         self._approved_text=self._text()
         self._render_plan()
@@ -799,6 +1487,7 @@ class Studio:
         if not base:return
         top=tk.Toplevel(self.root)
         top.title('选择本次归档项目')
+        dark_title(top)
         top.configure(bg=PAPER)
         top.transient(self.root)
         top.geometry('620x490+%d+%d'%(max(0,self.root.winfo_rootx()+100),max(0,self.root.winfo_rooty()+28)))
@@ -889,36 +1578,49 @@ class Studio:
         try:
             plan=self._plan()
         except ValueError as ex:
-            self.footer_title.configure(text='请检查输出设置',fg='#BE3452')
+            self.footer_title.configure(text='请检查输出设置',fg='#FF8B9E')
             self.footer_path.configure(text=str(ex))
             return
         active=bool(plan.project)
+        self.library_path.configure(text='项目库    '+(self.final_root_var.get() or '未设置'))
+        self.match_badge.configure(text=('本批已启用' if active else
+            ('已匹配项目' if self._reason!='手动选择' else '上次选择') if self._candidate else
+            ('正在匹配…' if '正在匹配' in self._reason else '未匹配' if self._reason else '')),
+            fg=ACCENT if self._candidate or active else MUTED)
         for i,(card,head,badge,lb,dot,desc) in enumerate(self.routes):
             on=i==int(active)
-            bg='#F5F4FF' if on else PAPER
+            bg='#16342F' if on else PAPER
             card.configure(highlightbackground=ACCENT if on else BORDER,highlightcolor=ACCENT if on else BORDER)
             for w in (card,head,badge,lb,dot,desc):w.configure(bg=bg)
             lb.configure(fg=ACCENT if on else INK)
             dot.delete('all')
-            dot.create_oval(2,2,16,16,outline=ACCENT if on else '#B9C2D4',width=2)
+            dot.create_oval(2,2,16,16,outline=ACCENT if on else '#536170',width=2)
             if on:dot.create_oval(6,6,12,12,fill=ACCENT,outline=ACCENT)
             if not i:
                 text=plan.output
             elif active:text=plan.project
-            elif self._candidate:text='建议 · '+self._candidate
-            else:text='选择项目后，整批完成再归档'
-            desc.configure(text=text if len(text)<39 else text[:17]+'…'+text[-19:])
+            elif self._candidate:text=self._candidate
+            else:text='导入名单后自动匹配，也可手动选择'
+            if i:
+                lb.configure(text='本批归档到项目' if active else '项目归档')
+                if self._candidate:desc.configure(fg=ACCENT)
+                else:desc.configure(fg=MUTED)
+            desc.configure(text=text if len(text)<37 else text[:12]+'…'+text[-20:],height=1)
         if active:
             policy='移入项目' if plan.move else '复制到项目，保留原件'
             note=policy+'  ·  同名'+self.conflict_var.get()
         elif self.lite:note='仅保存到上方输出目录。'
-        elif self._candidate:note=self._reason+'，尚未启用归档。'
-        elif self._reason:note=self._reason+'，当前仅输出。'
-        else:note='当前仅输出，不会写入项目目录。'
+        elif self._candidate:note='点击上方项目可启用归档，仅本批有效。'
+        elif self._reason:note=self._reason
+        else:note='勾选补做时，默认只保存到输出目录。'
         self.route_note.configure(text=note,fg=ACCENT if active else MUTED)
         self.format_label.configure(text='MP4 + MOV' if self.transparent_var.get() else 'MP4')
         n=len(self._selected or self._indices)
-        scope=f'已选 {n} 人' if self._selected else f'全部 {n} 人' if n else '等待输入名单'
+        scope=f'已选 {n} 条' if self._selected else f'全部 {n} 条' if n else '等待导入'
+        if not self._running and not self._row_status:
+            self.count_label.configure(text=f'0 / {n}')
+        if self._selected and self.resume_var.get():
+            scope+='   ·   跳过已有成片'
         title=('移入项目' if plan.move else '复制到项目') if active else '仅输出'
         self.footer_title.configure(text=f'{scope}   ·   {title}'+('   ·   同名'+self.conflict_var.get() if active else ''),fg=INK)
         self.footer_path.configure(text=plan.destination)
@@ -931,7 +1633,6 @@ class Studio:
 
     def _finish_scope(self):
         self._active_project=self._approved_text=''
-        self._reason=self._candidate=''
         self._controls(False)
         self._render_plan()
         if self._current_plan and self._current_plan.project:
@@ -942,7 +1643,7 @@ class Studio:
         messagebox.showinfo('工作台使用说明',
             '1. 输入姓名或导入名单。双文本可从 Excel 粘贴姓名、身份两列。\n\n'
             '2. 默认做全部，勾选左侧方框可只做几个人。名单或选择变化时切回仅输出。\n\n'
-            '3. 导入文件只会建议项目。需要归档时，点项目归档，选定项目并确认。仅本次有效。\n\n'
+            '3. 点击匹配的项目即可启用归档，也可点更换项目后确认。仅本次有效。\n\n'
             '4. 单文本请先在剪映中选中文字条。双文本在截图中先标记姓名，再标记身份。'
             '请避开白色播放头，运行期间不要操作剪映或剪贴板。\n\n'
             '5. 开启断点续跑会跳过已有成片。补做旧角色时请关闭。',parent=self.root)

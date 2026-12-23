@@ -5,11 +5,31 @@ import re
 import time
 
 
+# 字幕是自由文本。只在生成文件时转义 Windows 禁用字符，不改写剪映内容。
+_FORBIDDEN = '\\/:*?"<>|'
+_TRANSLATE = str.maketrans(_FORBIDDEN, '＼／：＊？＂＜＞｜')
+
+
+def media_stem(text):
+    value = text.strip()
+    if not value or re.search(r'[\x00-\x1f]', value):
+        raise ValueError('请将每条文字写在一行内。')
+    stem = value.translate(_TRANSLATE)
+    base = stem.rstrip('. ')
+    stem = base + stem[len(base):].replace('.', '．').replace(' ', '　')
+    if re.match(r'(?i)^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)', stem):
+        stem = '_' + stem
+    if len(stem.encode('utf-16-le')) > 320:
+        import hashlib
+        stem = stem[:72] + '_' + hashlib.sha256(value.encode()).hexdigest()[:10]
+    return stem
+
+
 def folder_name(value):
     v = value.strip()
     if (not v or v in ('.', '..') or v.endswith('.') or re.search(r'[\\/:*?"<>|\x00-\x1f]', v)
             or re.match(r'(?i)^(con|prn|aux|nul|com\d|lpt\d)(\.|$)', v)):
-        raise ValueError('请提供有效的单级文件夹名。')
+        raise ValueError('文件夹名称不能包含路径分隔符、特殊字符，或以句点结尾。')
     return v
 
 
